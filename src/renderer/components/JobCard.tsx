@@ -12,7 +12,7 @@ import {
 import { errorMessage } from '../utils/errors';
 import { ACTION_VERBS, countsSummary, plural, relativeTime, scheduleSummary, statusText } from '../utils/format';
 import Icon from './Icon';
-import PathText from './PathText';
+import PathText, { PathPlace } from './PathText';
 import PreviewDialog from './PreviewDialog';
 import { OverflowMenu } from './ui';
 
@@ -30,9 +30,11 @@ interface Props {
   onChanged: () => void;
   /** Shown as a badge when more than one machine exists. */
   machineName?: string;
+  /** Which machine a step's folder is on, to tint it in that machine's color. */
+  placeOf?: (path: string) => PathPlace | undefined;
 }
 
-export default function JobCard({ record, onChanged, machineName }: Props) {
+export default function JobCard({ record, onChanged, machineName, placeOf }: Props) {
   const navigate = useNavigate();
   const [stats, setStats] = useState<RunStats | null>(null);
   const [status, setStatus] = useState<{ text: string; error?: boolean } | null>(null);
@@ -181,25 +183,32 @@ export default function JobCard({ record, onChanged, machineName }: Props) {
           <p className="muted" style={{ margin: '12px 0 0' }}>No steps yet. Edit the job to add what it should do.</p>
         ) : (
           <ol className="job-steps">
-            {record.steps.map((step, i) => (
-              <li
-                key={`${step.id}-${i}`}
-                className={`job-step${step.enabled ? '' : ' is-off'}`}
-                title={`${step.name}${step.enabled ? '' : ' (off, skipped)'}`}
-              >
-                <span className="step-num">{i + 1}</span>
-                <span className={`action-pill ${step.actionType}`}>{ACTION_VERBS[step.actionType]}</span>
-                <span className="route">
-                  <PathText path={step.sourcePath} />
-                  {step.actionType !== 'delete' && (
-                    <>
-                      <Icon name="arrow" size={13} />
-                      <PathText path={step.destPath} />
-                    </>
-                  )}
-                </span>
-              </li>
-            ))}
+            {record.steps.map((step, i) => {
+              const from = placeOf?.(step.sourcePath);
+              const to = step.actionType !== 'delete' && step.destPath ? placeOf?.(step.destPath) : undefined;
+              const crosses = !!from && !!to && from.label !== to.label;
+              return (
+                <li
+                  key={`${step.id}-${i}`}
+                  className={`job-step${step.enabled ? '' : ' is-off'}`}
+                  title={`${step.name}${step.enabled ? '' : ' (off, skipped)'}${crosses ? `\nFrom ${from.label} to ${to.label}` : ''}`}
+                >
+                  <span className="step-num">{i + 1}</span>
+                  <span className={`action-pill ${step.actionType}`}>{ACTION_VERBS[step.actionType]}</span>
+                  <span className="route">
+                    <PathText path={step.sourcePath} place={from} />
+                    {step.actionType !== 'delete' && (
+                      <>
+                        <span className={crosses ? 'route-arrow crosses' : 'route-arrow'}>
+                          <Icon name="arrow" size={13} />
+                        </span>
+                        <PathText path={step.destPath} place={to} />
+                      </>
+                    )}
+                  </span>
+                </li>
+              );
+            })}
           </ol>
         )}
 

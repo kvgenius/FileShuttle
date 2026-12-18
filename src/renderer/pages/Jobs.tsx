@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { JobRecord, RunAllSummary, WorkerInfo } from '../../shared/types';
 import Icon from '../components/Icon';
 import JobCard from '../components/JobCard';
+import { buildPlaces } from '../utils/pathLocation';
 import { Snackbar } from '../components/ui';
 import { countsSummary, plural } from '../utils/format';
 
@@ -42,6 +43,9 @@ export default function Jobs() {
 
   const list = jobs ?? [];
   const filtered = list.filter((r) => matches(r, search));
+
+  // Every step folder's machine, colored the same on every card. The legend lists only what the jobs use.
+  const places = useMemo(() => buildPlaces(jobs ?? [], machines), [jobs, machines]);
   const enabledCount = list.filter((j) => j.enabled && j.steps.length > 0).length;
 
   const runAll = async () => {
@@ -89,6 +93,16 @@ export default function Jobs() {
         </div>
       )}
 
+      {places.legend.length > 1 && (
+        <ul className="loc-legend" aria-label="Folder colors by machine">
+          {places.legend.map((item) => (
+            <li key={item.label} className={`loc loc-${item.color}`}>
+              {item.label}
+            </li>
+          ))}
+        </ul>
+      )}
+
       {jobs === null ? null : !list.length ? (
         <div className="empty-state">
           <h2>No jobs yet</h2>
@@ -110,6 +124,7 @@ export default function Jobs() {
             record={record}
             onChanged={load}
             machineName={machines.length > 1 ? machines.find((m) => m.id === record.workerId)?.name : undefined}
+            placeOf={places.legend.length > 1 ? places.placeOf(record) : undefined}
           />
         ))
       )}
