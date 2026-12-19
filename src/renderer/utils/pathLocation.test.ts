@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assignLocationColors, LOCATION_COLOR_COUNT, pathLocation, uncHost } from './pathLocation';
+import { assignLocationColors, buildPlaces, editorPlaces, LOCATION_COLOR_COUNT, pathLocation, uncHost } from './pathLocation';
 
 const pc = { id: 'w-pc', name: 'KVG PC 5070TI' };
 const holocron = { id: 'w-holo', name: 'holocron' };
@@ -66,5 +66,32 @@ describe('assignLocationColors', () => {
 
   it('gives a machine the same color whatever the jobs use', () => {
     expect(assignLocationColors(machines, []).get('machine:w-pc')).toBe(assignLocationColors(machines, ['host:a', 'host:b']).get('machine:w-pc'));
+  });
+});
+
+describe('editorPlaces', () => {
+  const drive = 'G:\\.shortcut-targets-by-id\\1wyk\\Card Judge Database Backups';
+  const share = '\\\\holocron.taila417da.ts.net\\gameshell-backup-drop\\card-judge';
+  const other = { id: 1, workerId: 'w-pc', steps: [{ sourcePath: 'C:\\Users\\kgerp\\Downloads', destPath: '\\\\nas\\inbox', actionType: 'move' }] };
+  const saved = { id: 6, workerId: 'w-pc', steps: [{ sourcePath: drive, destPath: share, actionType: 'copy' }] };
+
+  it('colors the job as the Jobs page does, and lists only the places it uses', () => {
+    const page = buildPlaces([other, saved], machines).placeOf(saved);
+    const ed = editorPlaces([other, saved], 6, saved, machines);
+    expect(ed.show).toBe(true);
+    expect(ed.placeOf(drive)).toEqual(page(drive));
+    expect(ed.placeOf(share)).toEqual(page(share));
+    expect(ed.legend.map((l) => l.label)).toEqual(['holocron', 'Google Drive']);
+  });
+
+  it('uses the unsaved steps in place of the saved copy', () => {
+    const editing = { workerId: 'w-pc', steps: [{ sourcePath: drive, destPath: '', actionType: 'delete' }] };
+    const ed = editorPlaces([other, saved], 6, editing, machines);
+    expect(ed.legend.map((l) => l.label)).toEqual(['Google Drive']);
+  });
+
+  it('shows no colors when everything is in one place', () => {
+    const local = { workerId: 'w-pc', steps: [{ sourcePath: 'C:\\a', destPath: 'D:\\b', actionType: 'move' }] };
+    expect(editorPlaces([], undefined, local, machines).show).toBe(false);
   });
 });

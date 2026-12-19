@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { MAX_DAILY_TIMES, validateJobInput } from '../../shared/schedule';
 import { cleanFolderInput } from '../../shared/pathSafety';
-import { CreateJobInput, CreateMappingInput, JobMappingInput, ScheduleType, StepPreview, WorkerInfo } from '../../shared/types';
+import { CreateJobInput, CreateMappingInput, JobMappingInput, JobRecord, ScheduleType, StepPreview, WorkerInfo } from '../../shared/types';
 import Icon from '../components/Icon';
 import MappingFields, {
   draftFromRecord,
@@ -16,6 +16,7 @@ import PreviewDialog from '../components/PreviewDialog';
 import { Drawer, OverflowMenu, Segmented, Switch } from '../components/ui';
 import { ACTION_VERBS } from '../utils/format';
 import { errorMessage } from '../utils/errors';
+import { editorPlaces } from '../utils/pathLocation';
 
 const SCHEDULE_TYPES: ReadonlyArray<readonly [ScheduleType, string]> = [
   ['manual', 'Manually'],
@@ -52,6 +53,7 @@ function JobEditor() {
   // The one step open in the side panel (or full-screen sheet on a phone), by draft key.
   const [editing, setEditing] = useState<string | null>(null);
   const [workers, setWorkers] = useState<WorkerInfo[]>([]);
+  const [allJobs, setAllJobs] = useState<JobRecord[]>([]);
   const [workerId, setWorkerId] = useState<string | null>(null);
   const [savedWorkerId, setSavedWorkerId] = useState<string | null>(null);
   const [error, setError] = useState<{ text: string; key?: string } | null>(null);
@@ -71,6 +73,8 @@ function JobEditor() {
       },
       () => undefined
     );
+    // Every job, so this job's folders get the same colors as on the Jobs page.
+    void window.fileshuttleAPI.jobs.list().then(setAllJobs, () => undefined);
     if (jobId) {
       void window.fileshuttleAPI.jobs.get(jobId).then((record) => {
         if (!record) return;
@@ -231,6 +235,25 @@ function JobEditor() {
   };
 
   const severalMachines = workers.length > 1;
+  // Which machine each step's folder is on, colored as on the Jobs page (unsaved edits included).
+  const places = useMemo(
+    () =>
+      editorPlaces(
+        allJobs,
+        jobId ?? undefined,
+        {
+          workerId,
+          steps: drafts.map((d) => ({
+            sourcePath: cleanFolderInput(d.sourcePath),
+            destPath: cleanFolderInput(d.destPath),
+            actionType: d.actionType,
+          })),
+        },
+        workers
+      ),
+    [allJobs, jobId, workerId, drafts, workers]
+  );
+  const placeOf = places.show ? places.placeOf : () => undefined;
   const moving = !isNew && savedWorkerId !== null && workerId !== savedWorkerId;
   const title = isNew ? 'New job' : name.trim() || 'Edit job';
   const drawerError = error && error.key && error.key === editing ? error.text : null;
@@ -389,10 +412,23 @@ function JobEditor() {
           </p>
         )}
 
+        {places.show && places.legend.length > 0 && (
+          <ul className="loc-legend" aria-label="Folder colors by machine">
+            {places.legend.map((item) => (
+              <li key={item.label} className={`loc loc-${item.color}`}>
+                {item.label}
+              </li>
+            ))}
+          </ul>
+        )}
+
         <ol className="step-list">
           {drafts.map((draft, i) => {
             const source = cleanFolderInput(draft.sourcePath);
             const dest = cleanFolderInput(draft.destPath);
+            const from = source ? placeOf(source) : undefined;
+            const to = draft.actionType !== 'delete' && dest ? placeOf(dest) : undefined;
+            const crosses = !!from && !!to && from.label !== to.label;
             return (
               <li
                 key={draft.key}
@@ -423,11 +459,13 @@ function JobEditor() {
                   </span>
                   <span className="route">
                     <span className={`action-pill ${draft.actionType}`}>{ACTION_VERBS[draft.actionType]}</span>
-                    <PathText path={source} empty="No folder yet" />
+                    <PathText path={source} empty="No folder yet" place={from} />
                     {draft.actionType !== 'delete' && (
                       <>
-                        <Icon name="arrow" size={13} />
-                        <PathText path={dest} empty="No destination yet" />
+                        <span className={crosses ? 'route-arrow crosses' : 'route-arrow'}>
+                          <Icon name="arrow" size={13} />
+                        </span>
+                        <PathText path={dest} empty="No destination yet" place={to} />
                       </>
                     )}
                   </span>
