@@ -45,6 +45,8 @@ export interface MappingConfig {
   keepNewest: number | null;
   /** Apply `keepNewest` separately to each file extension instead of to all matches together. */
   keepNewestPerExtension: boolean;
+  /** Copy steps only: see {@link CreateMappingInput.copyNewerOnly}. Missing means off. */
+  copyNewerOnly?: boolean;
 }
 
 export interface FileOutcome {
@@ -89,6 +91,8 @@ export interface MappingRecord {
   filters: FilterRule[];
   keepNewest: number | null;
   keepNewestPerExtension: boolean;
+  /** Copy steps only: copy just the files newer than the newest matching file already in the destination. */
+  copyNewerOnly?: boolean;
   /** The job this mapping belongs to. A mapping belongs to exactly one job and runs on that job's machine. */
   jobId: number;
   /** Its place in the job, from 0. */
@@ -243,6 +247,13 @@ export interface CreateMappingInput {
    * the group it has and a new step is in none.
    */
   groupId?: number | null;
+  /**
+   * Copy steps only ("Copy only newer"): copy the matching files that are newer (by modified time) than the
+   * newest file in the destination that matches the same filters, and skip files that already exist there.
+   * When nothing in the destination matches, every matching file is copied. Ignored for other actions.
+   * Left out of an update, the saved value is kept, so an older client does not switch it off.
+   */
+  copyNewerOnly?: boolean;
 }
 
 export type UpdateMappingInput = CreateMappingInput;
@@ -462,6 +473,10 @@ export function outcomeReasonLabel(reason: string | null): string | null {
       return 'replaces the existing file';
     case 'conflict_auto_rename':
       return 'renamed to keep both';
+    case 'not_newer':
+      return 'not newer than the newest matching file at the destination';
+    case 'exists_at_destination':
+      return 'already exists at destination';
     default:
       return reason;
   }

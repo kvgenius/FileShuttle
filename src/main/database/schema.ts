@@ -925,6 +925,10 @@ function initSchema(db: Database): void {
   });
   // Must stay last: it rebuilds mappings, copying the columns every step above added.
   step('job-owned mappings: job_id, sort_order, job_steps dropped', () => migrateToJobOwnedMappings(db));
+  // Plain addition, after every mappings rebuild above (they only copy the columns they know about).
+  step('add copy-newer-only column', () => {
+    addColumnIfMissing(db, 'mappings', 'copy_newer_only', 'copy_newer_only INTEGER NOT NULL DEFAULT 0');
+  });
   // Plain additions after every rebuild above (a later mappings rebuild must copy group_id).
   step('step groups: step_groups table, mappings.group_id', () => migrateToStepGroups(db));
 }

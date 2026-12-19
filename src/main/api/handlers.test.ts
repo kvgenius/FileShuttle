@@ -138,6 +138,30 @@ describe('job-scoped mapping channels', () => {
     name: 'j', enabled: true, scheduleType: 'manual', scheduleIntervalMinutes: null, scheduleDailyTimes: [], mappings, ...extra,
   });
 
+  it('moves one mapping straight to a step number, refusing numbers outside 1..step count', () => {
+    const { handlers, reloadJobs } = makeHandlers(db);
+    const id = handlers['jobs:create'](job([mappingInput('a', '/data/in', '/data/out')], { workerId: remote })) as number;
+    handlers['jobs:addMapping'](id, mappingInput('b', '/data/a', '/data/b'));
+    const c = handlers['jobs:addMapping'](id, mappingInput('c', '/data/c', '/data/d')) as number;
+    const names = () => (handlers['jobs:get'](id) as JobRecord).steps.map((s) => s.name);
+    reloadJobs.mockClear();
+
+    handlers['jobs:reorderMappings'](id, { mappingId: c, position: 1 });
+    expect(names()).toEqual(['c', 'a', 'b']);
+    handlers['jobs:reorderMappings'](id, { mappingId: c, position: 2 });
+    expect(names()).toEqual(['a', 'c', 'b']);
+    expect(reloadJobs).toHaveBeenCalledTimes(2);
+
+    for (const bad of [0, 4, -1, 1.5, 'x', null]) {
+      expect(() => handlers['jobs:reorderMappings'](id, { mappingId: c, position: bad as number }), String(bad)).toThrow(
+        'Enter a step number from 1 to 3.'
+      );
+    }
+    expect(() => handlers['jobs:reorderMappings'](id, { mappingId: 999999, position: 1 })).toThrow(/not part of this job/);
+    expect(names()).toEqual(['a', 'c', 'b']);
+    expect(reloadJobs).toHaveBeenCalledTimes(2);
+  });
+
   it('creates a job with its mappings, adds, changes, reorders, removes and clones, reloading after each', async () => {
     const { handlers, reloadJobs } = makeHandlers(db);
     const id = handlers['jobs:create'](job([mappingInput('one', '/data/in', '/data/out')], { workerId: remote })) as number;

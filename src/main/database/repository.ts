@@ -21,6 +21,7 @@ import {
 } from '../../shared/types';
 import { normalizeFilterGroups } from '../../shared/filterGroups';
 import { normalizeDailyTimes } from '../../shared/schedule';
+import { moveToPosition } from '../../shared/stepPosition';
 import { lastInsertId, queryAll, queryOne, run, toBool, toInt } from './dbHelpers';
 import { bumpScheduleVersion, getLocalWorkerId, ownerOf } from './workers';
 
@@ -58,6 +59,7 @@ function rowToRecord(db: Database, row: Record<string, unknown>): MappingRecord 
     filters: loadFilters(db, id),
     keepNewest: toInt(row.keep_newest),
     keepNewestPerExtension: toBool(row.keep_newest_per_extension),
+    copyNewerOnly: toBool(row.copy_newer_only),
     jobId: Number(row.job_id),
     sortOrder: Number(row.sort_order),
     groupId: toInt(row.group_id),
@@ -87,6 +89,7 @@ export function toMappingConfig(record: MappingRecord): MappingConfig {
     actionType: record.actionType,
     keepNewest: record.keepNewest,
     keepNewestPerExtension: record.keepNewestPerExtension,
+    copyNewerOnly: record.copyNewerOnly === true,
   };
 }
 
@@ -148,6 +151,7 @@ function insertMappingRow(
   );
   const mappingId = lastInsertId(db);
   replaceFilterRules(db, mappingId, input.filters);
+  setCopyNewerOnly(db, mappingId, input.copyNewerOnly ?? false);
   return mappingId;
 }
 
@@ -157,6 +161,12 @@ function setMappingGroupRow(db: Database, mappingId: number, groupId: number | n
     groupId,
     mappingId,
   ]);
+}
+
+/** Kept out of the shared INSERT/UPDATE statements above so the column stays a self-contained addition. */
+function setCopyNewerOnly(db: Database, mappingId: number, value: boolean | undefined): void {
+  if (value === undefined) return;
+  run(db, 'UPDATE mappings SET copy_newer_only = ? WHERE id = ?', [value === true ? 1 : 0, mappingId]);
 }
 
 function updateMappingRow(db: Database, mappingId: number, input: UpdateMappingInput, sortOrder?: number): void {
@@ -182,6 +192,8 @@ function updateMappingRow(db: Database, mappingId: number, input: UpdateMappingI
     ]
   );
   replaceFilterRules(db, mappingId, input.filters);
+  // Left out (an older client): keep what was saved.
+  setCopyNewerOnly(db, mappingId, input.copyNewerOnly);
 }
 
 /** Takes a mapping out of its job. Its run history stays (unlinked), as it does when a job is deleted. */
@@ -445,6 +457,16 @@ function groupForEntry(db: Database, jobId: number, entry: JobMappingInput, keys
   }
   if (entry.groupId === undefined) return undefined;
   return entry.groupId === null ? null : requireJobGroup(db, jobId, entry.groupId).id;
+}
+
+/** Moves one mapping of a job to step `position` (from 1); the others shift to make room. */
+export function moveMapping(db: Database, jobId: number, mappingId: number, position: unknown): void {
+  transaction(db, () => {
+    const current = jobMappingIds(db, jobId);
+    const from = current.indexOf(Number(mappingId));
+    if (from < 0) throw new Error('That mapping is not part of this job.');
+    reorderMappings(db, jobId, moveToPosition(current, from, position));
+  });
 }
 
 export function getMapping(db: Database, mappingId: number): MappingRecord | null {
@@ -848,6 +870,7 @@ export function cloneJob(db: Database, jobId: number, name?: string | null): num
         actionType: step.actionType,
         keepNewest: step.keepNewest,
         keepNewestPerExtension: step.keepNewestPerExtension,
+        copyNewerOnly: step.copyNewerOnly === true,
       })),
     },
     job.workerId

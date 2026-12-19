@@ -38,6 +38,8 @@ export interface MappingDraft {
   keepNewestEnabled: boolean;
   keepNewestCount: string;
   keepNewestPerExtension: boolean;
+  /** Copy steps only: copy just the files newer than the newest match already at the destination. */
+  copyNewerOnly: boolean;
 }
 
 let nextKey = 0;
@@ -57,6 +59,7 @@ export function emptyDraft(): MappingDraft {
     keepNewestEnabled: false,
     keepNewestCount: '3',
     keepNewestPerExtension: false,
+    copyNewerOnly: false,
   };
 }
 
@@ -75,6 +78,7 @@ export function draftFromRecord(record: MappingRecord): MappingDraft {
     keepNewestEnabled: record.keepNewest != null,
     keepNewestCount: String(record.keepNewest ?? 3),
     keepNewestPerExtension: record.keepNewestPerExtension,
+    copyNewerOnly: record.copyNewerOnly === true,
   };
 }
 
@@ -124,6 +128,7 @@ export function draftToInput(draft: MappingDraft, workerId: string | null): { in
       actionType: draft.actionType,
       keepNewest,
       keepNewestPerExtension: keepNewest != null && draft.keepNewestPerExtension,
+      copyNewerOnly: draft.actionType === 'copy' && draft.copyNewerOnly,
     },
   };
 }
@@ -159,6 +164,7 @@ export default function MappingFields({ draft, onChange, workerId, remote }: Pro
   const set = <K extends keyof MappingDraft>(field: K, value: MappingDraft[K]) => onChange({ ...draft, [field]: value });
   const { actionType, conflictPolicy } = draft;
   const canKeepNewest = actionType !== 'copy' && actionType !== 'zip';
+  const newerOnly = actionType === 'copy' && draft.copyNewerOnly;
 
   return (
     <div>
@@ -255,7 +261,23 @@ export default function MappingFields({ draft, onChange, workerId, remote }: Pro
       <section className="form-section">
         <h3>Options</h3>
         <div className="stack">
-          {actionType !== 'delete' && (
+          {actionType === 'copy' && (
+            <Switch
+              checked={draft.copyNewerOnly}
+              onChange={(v) => set('copyNewerOnly', v)}
+              label="Copy only newer files"
+              hint={
+                <>
+                  Copies only matching files modified after the newest file already in the destination that matches
+                  the same filters (subfolders included when they are on above). Files already in the destination
+                  are skipped. If nothing there matches yet, every matching file is copied. Handy for backups copied
+                  to a drop folder.
+                </>
+              }
+            />
+          )}
+
+          {actionType !== 'delete' && !newerOnly && (
             <label className="field">
               {actionType === 'zip'
                 ? 'If a zip file already exists at the destination'
@@ -314,7 +336,7 @@ export default function MappingFields({ draft, onChange, workerId, remote }: Pro
           />
         </div>
 
-        {(actionType === 'delete' || conflictPolicy === 'overwrite') && (
+        {(actionType === 'delete' || (conflictPolicy === 'overwrite' && !newerOnly)) && (
           <p className="hint" style={{ marginTop: 14 }}>
             This step {actionType === 'delete' ? 'deletes files' : 'can replace existing files'}. Use Preview to check
             exactly which files it would touch before you rely on it.
