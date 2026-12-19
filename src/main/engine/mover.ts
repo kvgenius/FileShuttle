@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { normalizeFolder, validateMappingPaths } from '../../shared/pathSafety';
+import { isSameOrInside, normalizeFolder, validateMappingPaths } from '../../shared/pathSafety';
 import { FileOutcome, MappingConfig, RunResult } from '../../shared/types';
 import { validateFilters } from '../../shared/validation';
 import { buildRunResult } from '../database/repository';
@@ -292,16 +292,23 @@ export async function runMapping(mapping: MappingConfig, options: RunOptions = {
     });
   }
 
-  ctx.progress.total = rest.length;
-  ctx.progress.processed = 0;
-  ctx.emit('processing', true);
-
   const destRoot =
     mapping.actionType === 'move' || mapping.actionType === 'copy' || mapping.actionType === 'unzip'
       ? mapping.destPath
       : null;
 
-  for (const file of rest) {
+  // "Copy only newer": drop what is already at the destination, or not newer than its newest match.
+  let toProcess = rest;
+  if (mapping.actionType === 'copy' && mapping.copyNewerOnly === true && destRoot) {
+    toProcess = await selectNewerThanDestination(mapping, sourceRoot, destRoot, rest, needsOrigin, outcomes, ctx);
+    if (ctx.signal?.aborted) return finish();
+  }
+
+  ctx.progress.total = toProcess.length;
+  ctx.progress.processed = 0;
+  ctx.emit('processing', true);
+
+  for (const file of toProcess) {
     if (ctx.signal?.aborted) break;
     if (isZip) {
       await zipEntry(mapping, mapping.destPath, file.filePath, file.stat, outcomes, ctx);
@@ -314,6 +321,103 @@ export async function runMapping(mapping: MappingConfig, options: RunOptions = {
 
   ctx.emit('processing', true);
   return finish();
+}
+
+/**
+ * "Copy only newer" (copy steps): of the matched source files, keeps only those newer (by modified time)
+ * than the newest file already in the destination that matches the same filters, looked for the same way
+ * the source is (subfolders only when the step includes them). A file whose destination path already
+ * exists is skipped whatever the conflict policy says. Nothing in the destination matches (or it does not
+ * exist yet): every matched file goes ahead. Only reads the disk, so a preview gives the same answer.
+ * A destination that exists but can't be read stops the step with an error rather than copying everything.
+ */
+async function selectNewerThanDestination(
+  mapping: MappingConfig,
+  sourceRoot: string,
+  destRoot: string,
+  files: Candidate[],
+  needsOrigin: boolean,
+  outcomes: FileOutcome[],
+  ctx: RunContext
+): Promise<Candidate[]> {
+  const newest = await newestMatchInDestination(mapping, sourceRoot, destRoot, needsOrigin, ctx);
+  if (typeof newest === 'string') {
+    outcomes.push({ sourcePath: sourceRoot, destPath: destRoot, outcome: 'error', reason: newest, sizeBytes: null });
+    return [];
+  }
+  const selected: Candidate[] = [];
+  for (const file of files) {
+    if (ctx.signal?.aborted) break;
+    if (newest != null && file.mtimeMs <= newest) {
+      outcomes.push({ sourcePath: file.filePath, destPath: null, outcome: 'skipped', reason: 'not_newer', sizeBytes: file.stat.size });
+    } else if (await exists(ctx, resolveDestination(sourceRoot, destRoot, file.filePath))) {
+      outcomes.push({
+        sourcePath: file.filePath,
+        destPath: null,
+        outcome: 'skipped',
+        reason: 'exists_at_destination',
+        sizeBytes: file.stat.size,
+      });
+    } else {
+      selected.push(file);
+    }
+  }
+  return selected;
+}
+
+/**
+ * The modified time of the newest destination file matching the step's filters; null when none does
+ * (or the destination does not exist); a message when the destination can't be read. Files inside the
+ * source folder (a destination that holds the source) are not counted.
+ */
+async function newestMatchInDestination(
+  mapping: MappingConfig,
+  sourceRoot: string,
+  destRoot: string,
+  needsOrigin: boolean,
+  ctx: RunContext
+): Promise<number | null | string> {
+  const unreadable = await sourceAccessError(destRoot);
+  if (unreadable) return `Could not read the destination folder to find its newest file: ${unreadable}`;
+  const found: string[] = [];
+  try {
+    for await (const filePath of iterCandidateFiles(destRoot, mapping.recursive)) {
+      if (ctx.signal?.aborted) return null;
+      if (!isSameOrInside(path.dirname(filePath), sourceRoot)) found.push(filePath);
+    }
+  } catch (err) {
+    return `Could not read the destination folder to find its newest file: ${errorText(err)}`;
+  }
+  let newest: number | null = null;
+  for (let i = 0; i < found.length; i += STAT_BATCH) {
+    if (ctx.signal?.aborted) return newest;
+    const batch = found.slice(i, i + STAT_BATCH);
+    const facts = await Promise.all(
+      batch.map((p) =>
+        fs.promises.stat(p).then(
+          async (stat) => ({ stat, origin: needsOrigin ? await readDownloadOrigin(p) : null }),
+          () => null // gone or unreadable since it was listed: it can't be the newest
+        )
+      )
+    );
+    batch.forEach((filePath, j) => {
+      const result = facts[j];
+      if (!result) return;
+      const { stat, origin } = result;
+      let matched = false;
+      try {
+        matched = evaluateFilters(
+          filePath,
+          { size: stat.size, mtimeMs: stat.mtimeMs, birthtimeMs: stat.birthtimeMs, origin },
+          mapping.filters
+        );
+      } catch {
+        matched = false;
+      }
+      if (matched && (newest == null || stat.mtimeMs > newest)) newest = stat.mtimeMs;
+    });
+  }
+  return newest;
 }
 
 /**

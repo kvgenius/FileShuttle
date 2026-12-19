@@ -81,6 +81,9 @@ export function validateMappingInput(input: CreateMappingInput): string | null {
   if (input.keepNewest != null && (!Number.isInteger(input.keepNewest) || input.keepNewest < 1)) {
     return 'Keep newest must be a whole number of at least 1.';
   }
+  if (input.copyNewerOnly != null && typeof input.copyNewerOnly !== 'boolean') {
+    return 'Copy only newer must be true or false.';
+  }
   return validateFilters(input.filters) ?? validateMappingPaths(input);
 }
 

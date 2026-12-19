@@ -43,6 +43,7 @@ function toMappingInput(record: MappingRecord): CreateMappingInput {
     actionType: record.actionType,
     keepNewest: record.keepNewest,
     keepNewestPerExtension: record.keepNewestPerExtension,
+    copyNewerOnly: record.copyNewerOnly === true,
   };
 }
 
