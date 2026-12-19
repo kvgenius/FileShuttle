@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { MAX_DAILY_TIMES, validateJobInput } from '../../shared/schedule';
 import { cleanFolderInput } from '../../shared/pathSafety';
+import { moveToPosition, stepPositionError } from '../../shared/stepPosition';
 import { CreateJobInput, CreateMappingInput, JobMappingInput, JobRecord, ScheduleType, StepPreview, WorkerInfo } from '../../shared/types';
 import Icon from '../components/Icon';
 import MappingFields, {
@@ -130,6 +131,19 @@ function JobEditor() {
     const next = [...drafts];
     [next[index], next[target]] = [next[target], next[index]];
     setDrafts(next);
+  };
+  // Moving one step straight to a typed step number (from 1): the step, the text typed, and why it was refused.
+  const [moveTarget, setMoveTarget] = useState<{ key: string; text: string; error: string | null } | null>(null);
+  const moveTo = () => {
+    if (!moveTarget) return;
+    const from = drafts.findIndex((d) => d.key === moveTarget.key);
+    const problem = stepPositionError(moveTarget.text, drafts.length);
+    if (from < 0 || problem) {
+      setMoveTarget({ ...moveTarget, error: problem ?? 'That step is no longer in this job.' });
+      return;
+    }
+    setDrafts(moveToPosition(drafts, from, moveTarget.text));
+    setMoveTarget(null);
   };
   const setStepEnabled = (index: number, on: boolean) => update(drafts[index].key, { ...drafts[index], enabled: on });
 
@@ -476,6 +490,9 @@ function JobEditor() {
                     { label: 'Edit', icon: 'edit', onSelect: () => setEditing(draft.key) },
                     { label: 'Preview', icon: 'eye', onSelect: () => void openPreview(i) },
                     { label: 'Duplicate', icon: 'copy', onSelect: () => duplicate(i) },
+                    ...(drafts.length > 1
+                      ? [{ label: 'Move to…', icon: 'down' as const, onSelect: () => setMoveTarget({ key: draft.key, text: String(i + 1), error: null }) }]
+                      : []),
                     {
                       label: draft.enabled ? 'Turn off' : 'Turn on',
                       icon: 'stop',
@@ -563,6 +580,41 @@ function JobEditor() {
               <button className="primary danger-fill" onClick={() => remove(confirmRemove)}>Remove step</button>
             </div>
           </div>
+        </div>
+      )}
+
+      {moveTarget && drafts.some((d) => d.key === moveTarget.key) && (
+        <div className="dialog-overlay">
+          <form
+            className="dialog"
+            role="dialog"
+            aria-modal="true"
+            onSubmit={(e) => {
+              e.preventDefault();
+              moveTo();
+            }}
+          >
+            <h3>Move {label(drafts.findIndex((d) => d.key === moveTarget.key))}</h3>
+            <label className="field">
+              New step number (1 to {drafts.length})
+              <input
+                type="number"
+                min={1}
+                max={drafts.length}
+                step={1}
+                inputMode="numeric"
+                autoFocus
+                value={moveTarget.text}
+                onChange={(e) => setMoveTarget({ ...moveTarget, text: e.target.value, error: null })}
+              />
+            </label>
+            <p className="muted">The other steps shift to make room. It takes effect when you save the job.</p>
+            {moveTarget.error && <p className="error-text" role="alert">{moveTarget.error}</p>}
+            <div className="dialog-actions">
+              <button type="button" className="outline" onClick={() => setMoveTarget(null)}>Cancel</button>
+              <button type="submit" className="primary">Move step</button>
+            </div>
+          </form>
         </div>
       )}
 
