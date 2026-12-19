@@ -1,6 +1,15 @@
 import { randomUUID } from 'crypto';
 import { computeRunStatus, JobRecord, RunProgressEvent, RunResult } from '../../shared/types';
-import type { FileOutcome, MappingConfig } from '../../shared/types';
+import type {
+  FileOutcome,
+  MappingConfig,
+  MappingRecord,
+  RunCounts,
+  RunScope,
+  RunStatus,
+  RunStepsResult,
+  StepRunOutcome,
+} from '../../shared/types';
 import type { UndoCommand, WorkerToHub } from '../../shared/workerProtocol';
 import { runnableSteps } from '../../shared/stepGroups';
 import { toMappingConfig } from '../database/repository';
@@ -88,7 +97,15 @@ export class RunExecutor {
     if (pause?.paused) throw new WorkerPausedError(pause);
   }
 
-  async runJob(jobId: number, triggerType: 'manual' | 'scheduled'): Promise<RunResult> {
+  /**
+   * Takes the job's run lock (one run of a job at a time, whether the whole job or some of its steps), queues the
+   * work behind every other run, and reports queued/finished progress around it.
+   */
+  private async withJobLock<T>(
+    jobId: number,
+    work: (job: JobRecord, signal: AbortSignal) => Promise<T>,
+    whenCancelledBeforeStart: () => T
+  ): Promise<T> {
     this.assertNotPaused();
     if (this.activeJobs.has(jobId)) {
       throw new JobAlreadyRunningError(jobId);
@@ -103,15 +120,8 @@ export class RunExecutor {
         if (!job) {
           throw new Error(`No job with id ${jobId}`);
         }
-        if (controller.signal.aborted) return { ...aggregateResults([]), cancelled: true };
-        const startedAt = new Date().toISOString();
-        const results = await this.runJobSteps(job, triggerType, controller.signal);
-        // The hub remembers when it last ran in full, so a missed schedule can be caught up
-        // after the app was closed or the PC asleep. A cancelled run doesn't count.
-        const completed = results.length > 0 && !controller.signal.aborted;
-        this.deps.emit({ type: 'jobFinished', workerId: this.deps.workerId, jobId, startedAt, completed });
-        const aggregated = aggregateResults(results);
-        return controller.signal.aborted ? { ...aggregated, cancelled: true } : aggregated;
+        if (controller.signal.aborted) return whenCancelledBeforeStart();
+        return work(job, controller.signal);
       });
     } finally {
       this.activeJobs.delete(jobId);
@@ -119,15 +129,64 @@ export class RunExecutor {
     }
   }
 
+  async runJob(jobId: number, triggerType: 'manual' | 'scheduled'): Promise<RunResult> {
+    return this.withJobLock(
+      jobId,
+      async (job, signal) => {
+        const startedAt = new Date().toISOString();
+        const results = (await this.runJobSteps(job, runnableSteps(job), triggerType, null, signal)).map((s) => s.result);
+        // The hub remembers when it last ran in full, so a missed schedule can be caught up
+        // after the app was closed or the PC asleep. A cancelled run doesn't count.
+        const completed = results.length > 0 && !signal.aborted;
+        this.deps.emit({ type: 'jobFinished', workerId: this.deps.workerId, jobId, startedAt, completed });
+        const aggregated = aggregateResults(results);
+        return signal.aborted ? { ...aggregated, cancelled: true } : aggregated;
+      },
+      () => ({ ...aggregateResults([]), cancelled: true })
+    );
+  }
+
+  /**
+   * Runs only these steps of the job, in the job's order, whatever their own or their group's switch says: the person
+   * picked them. Each step is reported (and so stored, and undoable) on its own, marked with `scope`. Manual only.
+   * It is not a full run, so it does not count as the job's last run (no catch-up is skipped because of it).
+   */
+  async runSteps(jobId: number, mappingIds: readonly number[], scope: RunScope): Promise<RunStepsResult> {
+    const empty = (): RunStepsResult => ({ ...aggregateResults([]), steps: [] });
+    return this.withJobLock(
+      jobId,
+      async (job, signal) => {
+        const wanted = new Set(mappingIds);
+        const steps = job.steps.filter((step) => wanted.has(step.id));
+        if (steps.length !== wanted.size) throw new Error('A step you picked is no longer part of this job.');
+        if (!steps.length) throw new Error('Pick at least one step to run.');
+        const ran = await this.runJobSteps(job, steps, 'manual', scope, signal);
+        const aggregated: RunStepsResult = {
+          ...aggregateResults(ran.map((s) => s.result)),
+          steps: ran.map((s) => s.outcome),
+        };
+        return signal.aborted ? { ...aggregated, cancelled: true } : aggregated;
+      },
+      () => ({ ...empty(), cancelled: true })
+    );
+  }
+
   private async runJobSteps(
     job: JobRecord,
+    steps: MappingRecord[],
     triggerType: 'manual' | 'scheduled',
+    runScope: RunScope | null,
     signal: AbortSignal
-  ): Promise<RunResult[]> {
+  ): Promise<{ result: RunResult; outcome: StepRunOutcome }[]> {
     const { workerId } = this.deps;
-    const results: RunResult[] = [];
+    const results: { result: RunResult; outcome: StepRunOutcome }[] = [];
     let triggeredByRunUid: string | null = null;
-    const steps = runnableSteps(job);
+    // Only a partial run says so; a whole-job report keeps the shape it always had.
+    const scopeField = runScope ? { runScope } : {};
+    const outcomeOf = (mapping: MappingRecord, result: RunResult, status: RunStatus, errorMessage: string | null) => ({
+      result,
+      outcome: { mappingId: mapping.id, mappingName: mapping.name, status, errorMessage, counts: countsOf(result) },
+    });
 
     for (const [index, mapping] of steps.entries()) {
       if (signal.aborted) break;
@@ -175,8 +234,9 @@ export class RunExecutor {
           triggeredByRunUid,
           undoesRunUid: null,
           result: nothing,
+          ...scopeField,
         });
-        results.push(nothing);
+        results.push(outcomeOf(mapping, nothing, 'error', refused));
         break;
       }
       const result = await runMapping(mappingConfig, {
@@ -188,6 +248,7 @@ export class RunExecutor {
       // Each step is reported (and so written to history) before the next step starts, so if the
       // app dies between steps the files already moved still have a history row (and so can be
       // undone) instead of vanishing without a trace.
+      const status = computeRunStatus(result);
       this.deps.emit({
         type: 'runFinished',
         workerId,
@@ -197,13 +258,14 @@ export class RunExecutor {
         jobId: job.id,
         jobNameSnapshot: job.name,
         triggerType,
-        status: computeRunStatus(result),
+        status,
         errorMessage: null,
         triggeredByRunUid,
         undoesRunUid: null,
         result,
+        ...scopeField,
       });
-      results.push(result);
+      results.push(outcomeOf(mapping, result, status, null));
       triggeredByRunUid = runUid;
     }
 
@@ -238,6 +300,18 @@ export class RunExecutor {
       return result;
     });
   }
+}
+
+function countsOf(result: RunResult): RunCounts {
+  return {
+    filesMoved: result.filesMoved,
+    filesCopied: result.filesCopied,
+    filesDeleted: result.filesDeleted,
+    filesSkipped: result.filesSkipped,
+    filesErrored: result.filesErrored,
+    filesExtracted: result.filesExtracted,
+    filesZipped: result.filesZipped,
+  };
 }
 
 export function aggregateResults(results: RunResult[]): RunResult {

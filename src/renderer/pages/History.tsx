@@ -11,6 +11,7 @@ import {
   runStatusMeaning,
   RunSummary,
 } from '../../shared/types';
+import { runScopeLabel } from '../../shared/types';
 import { describeUndo, planUndo, summarizeUndoPlan } from '../../shared/undoPlan';
 import Icon from '../components/Icon';
 import { Drawer, Snackbar, Switch } from '../components/ui';
@@ -512,6 +513,14 @@ export default function History() {
                     <div className="run-title">
                       <StatusBadge counts={entry.totals} />
                       <strong>{entry.jobName}</strong>
+                      {runScopeLabel(entry.steps[0].runScope) && (
+                        <span className="badge subtle" title="Only part of the job was run, picked by hand">
+                          {runScopeLabel(entry.steps[0].runScope)}
+                          {entry.steps[0].runScope === 'group' || entry.steps.length > 1
+                            ? ''
+                            : `: ${entry.steps[0].mappingNameSnapshot}`}
+                        </span>
+                      )}
                     </div>
                     <div className="run-sub">
                       {clockTime(entry.startedAt)} · {triggerWord(entry.triggerType)}

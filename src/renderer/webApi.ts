@@ -131,6 +131,7 @@ export function createWebApi(): FileShuttleAPI {
       getStats: (id) => rpc('jobs:getStats', id),
       preview: (id) => rpc('jobs:preview', id),
       run: (id) => rpc('jobs:run', id),
+      runSteps: (id, request) => rpc('jobs:runSteps', id, request),
       cancel: (id) => rpc('jobs:cancel', id),
       getActive: () => rpc('jobs:getActive'),
       onProgress: (callback) => {

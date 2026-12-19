@@ -22,6 +22,8 @@ import type {
   RemoteState,
   RunAllSummary,
   RunResult,
+  RunStepsRequest,
+  RunStepsResult,
   RunStats,
   RunProgressEvent,
   RunSummary,
@@ -66,6 +68,8 @@ interface FileShuttleAPI {
     getStats: (id: number) => Promise<RunStats>;
     preview: (id: number) => Promise<JobPreview>;
     run: (id: number) => Promise<RunResult>;
+    /** Runs only some steps, or one group, of the job now (see RunStepsRequest). */
+    runSteps: (id: number, request: RunStepsRequest) => Promise<RunStepsResult>;
     cancel: (id: number) => Promise<boolean>;
     getActive: () => Promise<RunProgressEvent[]>;
     /** Subscribe to live progress for all runs. Returns an unsubscribe function. */

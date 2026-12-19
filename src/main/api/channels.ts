@@ -33,6 +33,7 @@ export const HTTP_CHANNELS: readonly string[] = [
   'jobs:getStats',
   'jobs:preview',
   'jobs:run',
+  'jobs:runSteps',
   'jobs:cancel',
   'jobs:getActive',
   'jobs:runAll',
