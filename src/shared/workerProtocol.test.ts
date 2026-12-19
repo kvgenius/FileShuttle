@@ -95,6 +95,7 @@ const examples: Record<ProtocolMessage['type'], ProtocolMessage> = {
   schedule: { type: 'schedule', version: 4, schedule: { mappings: [mapping], jobs: [job] } },
   ack: { type: 'ack', id: 'u1' },
   runNow: { type: 'runNow', requestId: 'r1', jobId: 2, trigger: 'manual' },
+  runSteps: { type: 'runSteps', requestId: 'r9', jobId: 2, mappingIds: [1], scope: 'step' },
   cancel: { type: 'cancel', requestId: 'r2', jobId: 2 },
   preview: {
     type: 'preview',
@@ -127,7 +128,7 @@ const examples: Record<ProtocolMessage['type'], ProtocolMessage> = {
 
 describe('worker protocol', () => {
   it('has a version and heartbeat constants', () => {
-    expect(PROTOCOL_VERSION).toBe(4);
+    expect(PROTOCOL_VERSION).toBe(5);
     expect(HEARTBEAT_INTERVAL_MS).toBe(30_000);
     expect(WORKER_OFFLINE_AFTER_MS).toBe(90_000);
   });
@@ -150,7 +151,7 @@ describe('worker protocol', () => {
   });
 
   it('gives every command a requestId and every result the same one back', () => {
-    for (const type of ['runNow', 'cancel', 'preview', 'undo', 'listFolder', 'checkFolder'] as const) {
+    for (const type of ['runNow', 'runSteps', 'cancel', 'preview', 'undo', 'listFolder', 'checkFolder'] as const) {
       expect((examples[type] as { requestId: string }).requestId).toMatch(/^r\d$/);
     }
     expect((examples.commandResult as { requestId: string }).requestId).toBe('r1');

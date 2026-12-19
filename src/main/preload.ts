@@ -21,6 +21,8 @@ import {
   RemoteState,
   RunAllSummary,
   RunResult,
+  RunStepsRequest,
+  RunStepsResult,
   RunStats,
   RunProgressEvent,
   RunSummary,
@@ -65,6 +67,8 @@ export interface FileShuttleAPI {
     getStats: (id: number) => Promise<RunStats>;
     preview: (id: number) => Promise<JobPreview>;
     run: (id: number) => Promise<RunResult>;
+    /** Runs only some steps, or one group, of the job now (see RunStepsRequest). */
+    runSteps: (id: number, request: RunStepsRequest) => Promise<RunStepsResult>;
     cancel: (id: number) => Promise<boolean>;
     getActive: () => Promise<RunProgressEvent[]>;
     /** Subscribe to live progress for all runs. Returns an unsubscribe function. */
@@ -169,6 +173,7 @@ const api: FileShuttleAPI = {
     getStats: (id) => ipcRenderer.invoke('jobs:getStats', id),
     preview: (id) => ipcRenderer.invoke('jobs:preview', id),
     run: (id) => ipcRenderer.invoke('jobs:run', id),
+    runSteps: (id, request) => ipcRenderer.invoke('jobs:runSteps', id, request),
     cancel: (id) => ipcRenderer.invoke('jobs:cancel', id),
     getActive: () => ipcRenderer.invoke('jobs:getActive'),
     onProgress: (callback) => {

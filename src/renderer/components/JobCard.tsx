@@ -15,6 +15,7 @@ import { ACTION_VERBS, countsSummary, plural, relativeTime, scheduleSummary, sta
 import Icon from './Icon';
 import PathText, { PathPlace } from './PathText';
 import PreviewDialog from './PreviewDialog';
+import { Stepper } from './StepRunner';
 import { OverflowMenu } from './ui';
 
 function progressLine(p: RunProgressEvent): string {
@@ -47,6 +48,7 @@ export default function JobCard({ record, onChanged, machineName, placeOf }: Pro
   // Live progress for this job, whether the run was started here, by a schedule, or by the folder watcher.
   const [progress, setProgress] = useState<RunProgressEvent | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [stepping, setStepping] = useState(false);
 
   useEffect(() => {
     void window.fileshuttleAPI.jobs.getStats(record.id).then(setStats);
@@ -264,6 +266,16 @@ export default function JobCard({ record, onChanged, machineName, placeOf }: Pro
             label={`More actions for ${record.name}`}
             items={[
               { label: 'Edit', icon: 'edit', onSelect: edit },
+              ...(empty || busy
+                ? []
+                : [
+                    {
+                      label: 'Run step by step',
+                      icon: 'play' as const,
+                      onSelect: () => setStepping(true),
+                      title: 'Walk through the steps one at a time: run, skip or stop after each',
+                    },
+                  ]),
               {
                 label: 'Duplicate',
                 icon: 'copy',
@@ -289,6 +301,16 @@ export default function JobCard({ record, onChanged, machineName, placeOf }: Pro
           onRun={() => {
             setPreview(null);
             void runNow();
+          }}
+        />
+      )}
+
+      {stepping && (
+        <Stepper
+          jobId={record.id}
+          onClose={() => {
+            setStepping(false);
+            void window.fileshuttleAPI.jobs.getStats(record.id).then(setStats);
           }}
         />
       )}

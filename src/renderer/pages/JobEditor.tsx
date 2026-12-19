@@ -14,6 +14,7 @@ import MappingFields, {
 } from '../components/MappingFields';
 import PathText from '../components/PathText';
 import PreviewDialog from '../components/PreviewDialog';
+import { RunGroupButton, RunStepButton, StepByStepButton } from '../components/StepRunner';
 import { Drawer, OverflowMenu, Segmented, Switch } from '../components/ui';
 import { ACTION_VERBS } from '../utils/format';
 import { errorMessage } from '../utils/errors';
@@ -480,6 +481,7 @@ function JobEditor() {
         <div className="section-head">
           <h2 id="steps-title" className="section-title">Steps</h2>
           {drafts.length > 1 && <span className="muted">Run top to bottom</span>}
+          <StepByStepButton jobId={jobId} />
         </div>
 
         {loaded && !drafts.length && (
@@ -532,6 +534,7 @@ function JobEditor() {
                       onChange={(on) => changeGroup(group.key, { enabled: on })}
                       label={group.enabled ? 'On' : 'Off'}
                     />
+                    <RunGroupButton jobId={jobId} groupId={group.id} label={group.name} />
                     <button
                       type="button"
                       className="icon-button danger"
@@ -616,6 +619,7 @@ function JobEditor() {
                     ))}
                   </select>
                 )}
+                <RunStepButton jobId={jobId} mappingId={draft.id} label={label(i)} />
                 <OverflowMenu
                   label={`Actions for ${label(i)}`}
                   items={[

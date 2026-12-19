@@ -8,6 +8,7 @@ import type {
   MappingRecord,
   RunProgressEvent,
   RunResult,
+  RunScope,
   RunSummary,
 } from './types';
 
@@ -26,8 +27,9 @@ import type {
 /**
  * Bumped when a message changes in a way an older side cannot read. 3 added the worker's settings (report and change
  * requests). 4 added approving a widening with a passkey (the `approval` command, and approvers in the settings report).
+ * 5 added running only some of a job's steps (the `runSteps` command, and `runScope` on a finished step).
  */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 /**
  * The oldest worker the hub still talks to. A version 2 worker works as before but reports no settings, so the hub
  * shows "update this machine" for it and sends it no settings requests.
@@ -37,6 +39,8 @@ export const MIN_PROTOCOL_VERSION = 2;
 export const SETTINGS_PROTOCOL_VERSION = 3;
 /** The first protocol version that can approve a widening with a passkey. A version 3 worker still refuses a widening. */
 export const APPROVAL_PROTOCOL_VERSION = 4;
+/** The first protocol version that can run only some of a job's steps. An older worker would not know the command. */
+export const RUN_STEPS_PROTOCOL_VERSION = 5;
 
 /** A worker sends a heartbeat this often. */
 export const HEARTBEAT_INTERVAL_MS = 30_000;
@@ -117,6 +121,8 @@ export interface RunFinishedMessage {
   undoesRunUid: string | null;
   /** Times, counts and the per-file rows. */
   result: RunResult;
+  /** Protocol 5: set when only part of the job was run on purpose (see RunScope). Absent for a whole-job run. */
+  runScope?: RunScope | null;
 }
 
 /** A whole job run has ended (all steps, or stopped). The hub remembers when it last ran in full. */
@@ -178,6 +184,18 @@ export interface RunNowCommand {
   requestId: string;
   jobId: number;
   trigger: 'manual' | 'scheduled';
+}
+
+/**
+ * Runs only these steps of a job, in the job's order, whatever their switches say (the hub already decided which
+ * steps the person picked). Shares the job's run lock with runNow. Answered with a RunStepsResult. Protocol 5.
+ */
+export interface RunStepsCommand {
+  type: 'runSteps';
+  requestId: string;
+  jobId: number;
+  mappingIds: number[];
+  scope: RunScope;
 }
 
 export interface CancelCommand {
@@ -246,6 +264,7 @@ export interface ApprovalCommand {
 
 export type HubCommand =
   | RunNowCommand
+  | RunStepsCommand
   | CancelCommand
   | PreviewCommand
   | UndoCommand
@@ -290,6 +309,7 @@ export const HUB_TO_WORKER_TYPES = [
   'schedule',
   'ack',
   'runNow',
+  'runSteps',
   'cancel',
   'preview',
   'undo',

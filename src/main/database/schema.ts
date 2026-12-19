@@ -931,6 +931,11 @@ function initSchema(db: Database): void {
   });
   // Plain additions after every rebuild above (a later mappings rebuild must copy group_id).
   step('step groups: step_groups table, mappings.group_id', () => migrateToStepGroups(db));
+  // Plain addition after every run_history rebuild above. Null = a run of the whole job; 'step', 'group' or
+  // 'stepper' = a manual run of only part of it (see RunScope).
+  step('run history: run_scope', () => {
+    addColumnIfMissing(db, 'run_history', 'run_scope', 'run_scope TEXT');
+  });
 }
 
 /**
