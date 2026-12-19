@@ -1,5 +1,6 @@
 import { FSWatcher, watch } from 'chokidar';
 import { JobRecord } from '../../shared/types';
+import { stepRuns } from '../../shared/stepGroups';
 import { isJobOutputPath, watchTargets, WatchStep } from '../../shared/watchTargets';
 import { JobAlreadyRunningError } from '../worker/runExecutor';
 import type { JobSource } from '../worker/jobSource';
@@ -13,7 +14,7 @@ const STABILITY_THRESHOLD_MS = 2000;
 
 function toWatchSteps(job: JobRecord): WatchStep[] {
   return job.steps.map((step) => ({
-    enabled: step.enabled,
+    enabled: stepRuns(job, step),
     actionType: step.actionType,
     sourcePath: step.sourcePath,
     destPath: step.destPath,

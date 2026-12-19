@@ -34,6 +34,7 @@ const NEW_CHANNELS = [
   'hubLink:getState', 'hubLink:connect', 'hubLink:disconnect', 'hubLink:setAllowedFolders', 'hubLink:suggestFolders',
   'hubLink:sendDefinitions', 'hubLink:openHub',
   'jobs:clone', 'jobs:addMapping', 'jobs:updateMapping', 'jobs:removeMapping', 'jobs:reorderMappings',
+  'jobs:addGroup', 'jobs:updateGroup', 'jobs:removeGroup', 'jobs:setGroupEnabled', 'jobs:setMappingGroup',
   'workers:list', 'workers:createPairCode', 'workers:changeSettings', 'workers:listApprovals', 'workers:recentChanges', 'workers:beginPasskey', 'workers:answerApproval', 'workers:remove',
 ];
 
@@ -205,6 +206,59 @@ describe('job-scoped mapping channels', () => {
     ) as JobRecord;
     expect(moved.workerId).toBe(remote);
     expect(moved.steps.map((s) => [s.id, s.workerId])).toEqual([[steps[0].id, remote]]);
+  });
+
+  it('creates, renames, switches and deletes step groups and sets a step’s group, as an API client would', () => {
+    const { handlers, reloadJobs } = makeHandlers(db);
+    const id = handlers['jobs:create'](
+      job([mappingInput('one', '/data/in', '/data/out'), mappingInput('two', '/data/a', '/data/b')], { workerId: remote })
+    ) as number;
+    const [one, two] = (handlers['jobs:get'](id) as JobRecord).steps;
+    expect(one.groupId).toBeNull();
+    expect((handlers['jobs:get'](id) as JobRecord).groups).toEqual([]);
+
+    const group = handlers['jobs:addGroup'](id, { name: 'Nightly' }) as number;
+    handlers['jobs:setMappingGroup'](one.id, group);
+    let saved = handlers['jobs:get'](id) as JobRecord;
+    expect(saved.groups).toEqual([{ id: group, jobId: id, name: 'Nightly', enabled: true, sortOrder: 0 }]);
+    expect(saved.steps.map((s) => s.groupId)).toEqual([group, null]);
+
+    expect(handlers['jobs:updateGroup'](group, { name: 'Night' })).toMatchObject({ id: group, name: 'Night', enabled: true });
+    handlers['jobs:setGroupEnabled'](group, false);
+    expect((handlers['jobs:get'](id) as JobRecord).groups[0].enabled).toBe(false);
+
+    // jobs:updateMapping without a groupId (an older client) keeps the step's group.
+    handlers['jobs:updateMapping'](one.id, mappingInput('one!', '/data/in', '/data/out'));
+    expect((handlers['mappings:get'](one.id) as MappingRecord).groupId).toBe(group);
+    handlers['jobs:updateMapping'](two.id, mappingInput('two', '/data/a', '/data/b', { groupId: group }));
+    expect((handlers['mappings:get'](two.id) as MappingRecord).groupId).toBe(group);
+    handlers['jobs:setMappingGroup'](two.id, null);
+    expect((handlers['mappings:get'](two.id) as MappingRecord).groupId).toBeNull();
+
+    // A whole-job save with groups, as the editor sends it.
+    saved = handlers['jobs:update'](
+      id,
+      job(
+        [
+          { ...mappingInput('one!', '/data/in', '/data/out'), id: one.id, groupKey: 'k' },
+          { ...mappingInput('two', '/data/a', '/data/b'), id: two.id, groupKey: String(group) },
+        ],
+        { workerId: remote, groups: [{ id: group, name: 'Night', enabled: true }, { key: 'k', name: 'Weekly', enabled: false }] }
+      )
+    ) as JobRecord;
+    expect(saved.groups.map((g) => [g.name, g.enabled])).toEqual([
+      ['Night', true],
+      ['Weekly', false],
+    ]);
+    expect(saved.steps.map((s) => s.groupId)).toEqual([saved.groups[1].id, group]);
+
+    handlers['jobs:removeGroup'](group);
+    saved = handlers['jobs:get'](id) as JobRecord;
+    expect(saved.groups.map((g) => g.name)).toEqual(['Weekly']);
+    expect(saved.steps.map((s) => s.groupId)).toEqual([saved.groups[0].id, null]);
+    expect(() => handlers['jobs:setGroupEnabled'](group, true)).toThrow(/no longer exists/);
+    expect(() => handlers['jobs:addGroup'](id, { name: '' })).toThrow(/needs a name/);
+    expect(reloadJobs).toHaveBeenCalledTimes(10);
   });
 
   it('never moves a mapping to another job’s machine on its own', () => {

@@ -24,6 +24,8 @@ import {
   RunStats,
   RunProgressEvent,
   RunSummary,
+  StepGroup,
+  StepGroupInput,
   StepPreview,
   UnzipLimitsSetting,
   UpdateCheckResult,
@@ -53,6 +55,12 @@ export interface FileShuttleAPI {
     updateMapping: (mappingId: number, input: UpdateMappingInput) => Promise<void>;
     removeMapping: (mappingId: number) => Promise<void>;
     reorderMappings: (jobId: number, mappingIds: number[]) => Promise<void>;
+    /** Step groups: a step runs only when it is on AND its group (if any) is on. */
+    addGroup: (jobId: number, input: StepGroupInput) => Promise<number>;
+    updateGroup: (groupId: number, input: Partial<StepGroupInput>) => Promise<StepGroup>;
+    removeGroup: (groupId: number) => Promise<void>;
+    setGroupEnabled: (groupId: number, enabled: boolean) => Promise<void>;
+    setMappingGroup: (mappingId: number, groupId: number | null) => Promise<void>;
     setEnabled: (id: number, enabled: boolean) => Promise<void>;
     getStats: (id: number) => Promise<RunStats>;
     preview: (id: number) => Promise<JobPreview>;
@@ -152,6 +160,11 @@ const api: FileShuttleAPI = {
     updateMapping: (mappingId, input) => ipcRenderer.invoke('jobs:updateMapping', mappingId, input),
     removeMapping: (mappingId) => ipcRenderer.invoke('jobs:removeMapping', mappingId),
     reorderMappings: (jobId, mappingIds) => ipcRenderer.invoke('jobs:reorderMappings', jobId, mappingIds),
+    addGroup: (jobId, input) => ipcRenderer.invoke('jobs:addGroup', jobId, input),
+    updateGroup: (groupId, input) => ipcRenderer.invoke('jobs:updateGroup', groupId, input),
+    removeGroup: (groupId) => ipcRenderer.invoke('jobs:removeGroup', groupId),
+    setGroupEnabled: (groupId, enabled) => ipcRenderer.invoke('jobs:setGroupEnabled', groupId, enabled),
+    setMappingGroup: (mappingId, groupId) => ipcRenderer.invoke('jobs:setMappingGroup', mappingId, groupId),
     setEnabled: (id, enabled) => ipcRenderer.invoke('jobs:setEnabled', id, enabled),
     getStats: (id) => ipcRenderer.invoke('jobs:getStats', id),
     preview: (id) => ipcRenderer.invoke('jobs:preview', id),

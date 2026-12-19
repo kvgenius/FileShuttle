@@ -19,6 +19,7 @@ import {
   WorkerToHub,
 } from '../../shared/workerProtocol';
 import * as repo from '../database/repository';
+import { runnableSteps, withGroupSwitchesApplied } from '../../shared/stepGroups';
 import {
   getLocalWorkerId,
   getQueuedRun,
@@ -198,7 +199,7 @@ export class Hub {
       jobName: job.name,
       phase: 'queued',
       stepIndex: 0,
-      stepCount: job.steps.filter((step) => step.enabled).length,
+      stepCount: runnableSteps(job).length,
       stepName: '',
       scanned: 0,
       processed: 0,
@@ -231,7 +232,8 @@ export class Hub {
       version,
       schedule: {
         mappings: repo.listMappings(db, false, workerId),
-        jobs: repo.listJobs(db, false, workerId),
+        // Each step's switch already says whether it runs, so a worker from before step groups skips a switched-off group.
+        jobs: repo.listJobs(db, false, workerId).map(withGroupSwitchesApplied),
       },
     });
   }
@@ -480,7 +482,7 @@ export class Hub {
     return {
       jobCount: results.length,
       // The mappings of the jobs that ran (a switched-off mapping is skipped by its job).
-      mappingCount: ran.reduce((sum, r) => sum + r.job.steps.filter((step) => step.enabled).length, 0),
+      mappingCount: ran.reduce((sum, r) => sum + runnableSteps(r.job).length, 0),
       filesMoved: results.reduce((sum, r) => sum + r.filesMoved, 0),
       filesSkipped: results.reduce((sum, r) => sum + r.filesSkipped, 0),
       filesErrored: results.reduce((sum, r) => sum + r.filesErrored, 0),
@@ -519,7 +521,7 @@ export class Hub {
   async previewJob(jobId: number): Promise<JobPreview> {
     const job = repo.getJob(this.db, jobId);
     if (!job) throw new Error(`No job with id ${jobId}`);
-    const configs = job.steps.filter((step) => step.enabled).map(repo.toMappingConfig);
+    const configs = runnableSteps(job).map(repo.toMappingConfig);
     const steps = await this.command<StepPreview[]>(job.workerId, (requestId) => ({
       type: 'preview',
       requestId,

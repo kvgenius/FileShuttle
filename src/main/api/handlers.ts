@@ -29,6 +29,8 @@ import {
   UnzipLimitsSetting,
   UpdateJobInput,
   PairCodeInfo,
+  StepGroup,
+  StepGroupInput,
   UpdateMappingInput,
   JobRecord,
   validateUnzipLimits,
@@ -160,6 +162,38 @@ export function createHandlers(deps: HandlerDeps): HandlerMap {
 
     'jobs:reorderMappings': (jobId: number, mappingIds: number[]) => {
       repo.reorderMappings(db(), Number(jobId), mappingIds);
+      changed();
+    },
+
+    // Step groups. A step runs only when its own switch is on AND its group (if any) is on (shared/stepGroups.ts).
+    // Returns the new group's id.
+    'jobs:addGroup': (jobId: number, input: StepGroupInput) => {
+      const id = repo.addGroup(db(), Number(jobId), input);
+      changed();
+      return id;
+    },
+
+    // Renames and/or switches a group; a field left out stays. Returns the group as saved.
+    'jobs:updateGroup': (groupId: number, input: Partial<StepGroupInput>): StepGroup => {
+      const group = repo.updateGroup(db(), Number(groupId), input ?? {});
+      changed();
+      return group;
+    },
+
+    // Its steps stay in the job, ungrouped.
+    'jobs:removeGroup': (groupId: number) => {
+      repo.removeGroup(db(), Number(groupId));
+      changed();
+    },
+
+    'jobs:setGroupEnabled': (groupId: number, enabled: boolean) => {
+      repo.setGroupEnabled(db(), Number(groupId), enabled === true);
+      changed();
+    },
+
+    // null (or nothing) takes the step out of its group.
+    'jobs:setMappingGroup': (mappingId: number, groupId?: number | null) => {
+      repo.setMappingGroup(db(), Number(mappingId), groupId == null ? null : Number(groupId));
       changed();
     },
 

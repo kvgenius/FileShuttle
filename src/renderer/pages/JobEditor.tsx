@@ -30,6 +30,25 @@ function snapshot(state: unknown, drafts: MappingDraft[]): string {
   return JSON.stringify([state, drafts.map(({ key: _key, ...rest }) => rest)]);
 }
 
+/** A step group as the form edits it. `key` names it before it is saved (saved ones use `g<id>`). */
+interface GroupDraft {
+  key: string;
+  id?: number;
+  name: string;
+  enabled: boolean;
+}
+
+let nextGroupKey = 0;
+const newGroupKey = () => `new-${(nextGroupKey += 1)}`;
+
+/** A name no other group of the job has yet: Group 1, Group 2, ... */
+function freshGroupName(groups: GroupDraft[]): string {
+  const taken = new Set(groups.map((g) => g.name.trim().toLowerCase()));
+  let n = groups.length + 1;
+  while (taken.has(`group ${n}`)) n += 1;
+  return `Group ${n}`;
+}
+
 /** A fresh form for each job (and for a new one), so moving between them never carries one job's edits into another. */
 export default function JobEditorPage() {
   const { id } = useParams();
@@ -50,6 +69,9 @@ function JobEditor() {
   const [intervalMinutes, setIntervalMinutes] = useState('30');
   const [dailyTimes, setDailyTimes] = useState<string[]>(['09:00']);
   const [drafts, setDrafts] = useState<MappingDraft[]>([]);
+  // Step groups, and which group each step (by draft key) is in. A step runs only when it AND its group are on.
+  const [groups, setGroups] = useState<GroupDraft[]>([]);
+  const [stepGroups, setStepGroups] = useState<Record<string, string | null>>({});
   // The one step open in the side panel (or full-screen sheet on a phone), by draft key.
   const [editing, setEditing] = useState<string | null>(null);
   const [workers, setWorkers] = useState<WorkerInfo[]>([]);
@@ -86,13 +108,31 @@ function JobEditor() {
         setDailyTimes(record.scheduleDailyTimes.length ? record.scheduleDailyTimes : ['09:00']);
         setWorkerId(record.workerId);
         setSavedWorkerId(record.workerId);
-        setDrafts(record.steps.map(draftFromRecord));
+        const loadedDrafts = record.steps.map(draftFromRecord);
+        setDrafts(loadedDrafts);
+        setGroups((record.groups ?? []).map((g) => ({ key: `g${g.id}`, id: g.id, name: g.name, enabled: g.enabled })));
+        setStepGroups(
+          Object.fromEntries(
+            loadedDrafts.map((d, i) => [d.key, record.steps[i].groupId == null ? null : `g${record.steps[i].groupId}`])
+          )
+        );
         setLoaded(true);
       });
     }
   }, [jobId]);
 
-  const formState = { name, enabled, catchUp, scheduleType, intervalMinutes, dailyTimes, workerId };
+  const groupOf = (draftKey: string): GroupDraft | null => groups.find((g) => g.key === stepGroups[draftKey]) ?? null;
+  const formState = {
+    name,
+    enabled,
+    catchUp,
+    scheduleType,
+    intervalMinutes,
+    dailyTimes,
+    workerId,
+    groups,
+    stepGroups: drafts.map((d) => groupOf(d.key)?.key ?? null),
+  };
   const current = snapshot(formState, drafts);
   // Taken once the form holds what was loaded, so later edits can be told apart.
   useEffect(() => {
@@ -116,6 +156,7 @@ function JobEditor() {
   };
   const duplicate = (index: number) => {
     const copy = duplicateDraft(drafts[index]);
+    setStepGroups((map) => ({ ...map, [copy.key]: map[drafts[index].key] ?? null }));
     setDrafts((list) => [...list.slice(0, index + 1), copy, ...list.slice(index + 1)]);
     setEditing(copy.key);
   };
@@ -132,6 +173,14 @@ function JobEditor() {
     setDrafts(next);
   };
   const setStepEnabled = (index: number, on: boolean) => update(drafts[index].key, { ...drafts[index], enabled: on });
+
+  const addGroup = () => setGroups((list) => [...list, { key: newGroupKey(), name: freshGroupName(list), enabled: true }]);
+  const changeGroup = (key: string, change: Partial<GroupDraft>) =>
+    setGroups((list) => list.map((g) => (g.key === key ? { ...g, ...change } : g)));
+  // Its steps stay in the job, ungrouped (groupOf finds no group for them any more).
+  const removeGroup = (key: string) => setGroups((list) => list.filter((g) => g.key !== key));
+  const setStepGroup = (draftKey: string, groupKey: string | null) =>
+    setStepGroups((map) => ({ ...map, [draftKey]: groupKey }));
 
   const label = (index: number) => {
     const n = drafts[index].name.trim();
@@ -163,7 +212,20 @@ function JobEditor() {
         stepError(i, built.error);
         return null;
       }
-      mappings.push({ ...built.input, id: drafts[i].id });
+      mappings.push({ ...built.input, id: drafts[i].id, groupKey: groupOf(drafts[i].key)?.key ?? null });
+    }
+    const groupNames = new Set<string>();
+    for (const group of groups) {
+      const groupName = group.name.trim();
+      if (!groupName) {
+        setError({ text: 'Every group needs a name.' });
+        return null;
+      }
+      if (groupNames.has(groupName.toLowerCase())) {
+        setError({ text: `There are two groups called "${groupName}". Give each group its own name.` });
+        return null;
+      }
+      groupNames.add(groupName.toLowerCase());
     }
     const input: CreateJobInput = {
       workerId: workerId ?? undefined,
@@ -176,6 +238,7 @@ function JobEditor() {
         scheduleType === 'interval' ? (/^\d+$/.test(intervalText) ? parseInt(intervalText, 10) : NaN) : null,
       scheduleDailyTimes: scheduleType === 'daily_at' ? dailyTimes.map((t) => t.trim()) : [],
       mappings,
+      groups: groups.map((g) => ({ id: g.id, key: g.key, name: g.name.trim(), enabled: g.enabled })),
     };
     const problem = validateJobInput(input);
     if (problem) {
@@ -422,6 +485,55 @@ function JobEditor() {
           </ul>
         )}
 
+        <div className="step-groups" aria-label="Step groups">
+          <div className="step-groups-head">
+            <span className="field-hint" style={{ margin: 0, fontWeight: 600, fontSize: 13 }}>Groups</span>
+            <button type="button" className="text" onClick={addGroup}>
+              <Icon name="plus" size={14} />
+              Add group
+            </button>
+          </div>
+          {groups.length === 0 ? (
+            <p className="hint" style={{ margin: 0 }}>
+              Put steps in a group to switch them on and off together.
+            </p>
+          ) : (
+            <ul className="step-group-list">
+              {groups.map((group) => {
+                const count = drafts.filter((d) => groupOf(d.key)?.key === group.key).length;
+                return (
+                  <li key={group.key} className={`step-group-row${group.enabled ? '' : ' is-off'}`}>
+                    <input
+                      type="text"
+                      aria-label="Group name"
+                      value={group.name}
+                      maxLength={80}
+                      onChange={(e) => changeGroup(group.key, { name: e.target.value })}
+                    />
+                    <span className="muted step-group-count">
+                      {count} step{count === 1 ? '' : 's'}
+                    </span>
+                    <Switch
+                      checked={group.enabled}
+                      onChange={(on) => changeGroup(group.key, { enabled: on })}
+                      label={group.enabled ? 'On' : 'Off'}
+                    />
+                    <button
+                      type="button"
+                      className="icon-button danger"
+                      title="Delete this group (its steps stay, ungrouped)"
+                      aria-label={`Delete group ${group.name.trim() || 'without a name'}`}
+                      onClick={() => removeGroup(group.key)}
+                    >
+                      <Icon name="trash" size={16} />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
         <ol className="step-list">
           {drafts.map((draft, i) => {
             const source = cleanFolderInput(draft.sourcePath);
@@ -429,10 +541,12 @@ function JobEditor() {
             const from = source ? placeOf(source) : undefined;
             const to = draft.actionType !== 'delete' && dest ? placeOf(dest) : undefined;
             const crosses = !!from && !!to && from.label !== to.label;
+            const group = groupOf(draft.key);
+            const groupOff = !!group && !group.enabled;
             return (
               <li
                 key={draft.key}
-                className={`step-row${draft.enabled ? '' : ' is-off'}${error?.key === draft.key ? ' has-error' : ''}`}
+                className={`step-row${draft.enabled && !groupOff ? '' : ' is-off'}${error?.key === draft.key ? ' has-error' : ''}`}
               >
                 {drafts.length > 1 && (
                   <div className="step-order">
@@ -456,6 +570,7 @@ function JobEditor() {
                   <span className="step-name">
                     <span>{draft.name.trim() || 'Untitled step'}</span>
                     {!draft.enabled && <span className="badge subtle">Off</span>}
+                    {draft.enabled && groupOff && <span className="badge subtle">Group off</span>}
                   </span>
                   <span className="route">
                     <span className={`action-pill ${draft.actionType}`}>{ACTION_VERBS[draft.actionType]}</span>
@@ -470,6 +585,23 @@ function JobEditor() {
                     )}
                   </span>
                 </button>
+                {groups.length > 0 && (
+                  <select
+                    className="step-group-select"
+                    aria-label={`Group of ${label(i)}`}
+                    title="The group this step is in"
+                    value={group?.key ?? ''}
+                    onChange={(e) => setStepGroup(draft.key, e.target.value || null)}
+                  >
+                    <option value="">No group</option>
+                    {groups.map((g) => (
+                      <option key={g.key} value={g.key}>
+                        {g.name.trim() || 'Unnamed group'}
+                        {g.enabled ? '' : ' (off)'}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <OverflowMenu
                   label={`Actions for ${label(i)}`}
                   items={[

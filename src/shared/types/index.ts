@@ -93,6 +93,41 @@ export interface MappingRecord {
   jobId: number;
   /** Its place in the job, from 0. */
   sortOrder: number;
+  /** The step group of its job it belongs to, or null when it is in none. See StepGroup. */
+  groupId: number | null;
+}
+
+/**
+ * A named set of a job's steps that is switched on and off together. A step belongs to at most one group.
+ * A step runs only when its own switch is on AND its group (if it has one) is on: switching a group off skips
+ * every step in it without touching the steps' own switches, so switching it back on restores them as they were.
+ */
+export interface StepGroup {
+  id: number;
+  jobId: number;
+  name: string;
+  enabled: boolean;
+  /** Its place among the job's groups, from 0. */
+  sortOrder: number;
+}
+
+/** A new group (jobs:addGroup) or the fields of one to change (jobs:updateGroup, where both are optional). */
+export interface StepGroupInput {
+  name: string;
+  /** Default on. */
+  enabled?: boolean;
+}
+
+/**
+ * A group inside a job save (CreateJobInput.groups). With `id` it updates that group of the job; without, it is a
+ * new one. `key` is any string the caller picks so a step in the same save can name the group (JobMappingInput.groupKey)
+ * before it has an id. An existing group can also be named by its id as a string.
+ */
+export interface JobGroupInput {
+  id?: number;
+  key?: string;
+  name: string;
+  enabled: boolean;
 }
 
 export const LOG_RETENTION_PRESETS = [
@@ -203,6 +238,11 @@ export interface CreateMappingInput {
   actionType: ActionType;
   keepNewest: number | null;
   keepNewestPerExtension: boolean;
+  /**
+   * The step group (of the same job) this step is in; null takes it out of its group. Left out, a saved step keeps
+   * the group it has and a new step is in none.
+   */
+  groupId?: number | null;
 }
 
 export type UpdateMappingInput = CreateMappingInput;
@@ -210,6 +250,8 @@ export type UpdateMappingInput = CreateMappingInput;
 /** A mapping inside a job save. With `id` it updates that mapping of the job in place; without, it is a new one. */
 export interface JobMappingInput extends CreateMappingInput {
   id?: number;
+  /** Names a group of the same save by its JobGroupInput.key (or an existing group by its id as text). Wins over groupId. */
+  groupKey?: string | null;
 }
 
 export type FolderRole = 'source' | 'destination';
@@ -365,6 +407,8 @@ export interface JobRecord {
   /** When the job last ran to completion (ISO); null if it never has. */
   lastRunAt: string | null;
   steps: MappingRecord[];
+  /** The job's step groups, in order (empty when it has none). A step's groupId points into this list. */
+  groups: StepGroup[];
 }
 
 export interface CreateJobInput {
@@ -378,6 +422,12 @@ export interface CreateJobInput {
   scheduleDailyTimes: string[];
   /** The job's own mappings, in the order they run. */
   mappings: JobMappingInput[];
+  /**
+   * The job's step groups. On a save (UpdateJobInput) the job's groups are made to match this list the way
+   * `mappings` are (a listed id updates, no id adds, an unlisted group is removed and its steps become ungrouped);
+   * left out, the groups are left as they are.
+   */
+  groups?: JobGroupInput[];
 }
 
 /**

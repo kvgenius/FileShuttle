@@ -97,8 +97,12 @@ export function importDefinitions(db: Database, workerId: string, payload: Impor
       // A step carries the full mapping; one that only names a mapping by id is read from the mapping list.
       const record = typeof step.sourcePath === 'string' ? step : byId.get(step.id);
       if (!record) throw new ImportError(`Job "${job.name}" uses a mapping that was not sent.`);
-      return toMappingInput(record);
+      // A step keeps its group (an older app sends none: every step is then ungrouped).
+      return { ...toMappingInput(record), groupKey: step.groupId == null ? null : `g${step.groupId}` };
     });
+    const groups = Array.isArray(job.groups)
+      ? job.groups.map((group) => ({ key: `g${group.id}`, name: group.name, enabled: group.enabled !== false }))
+      : [];
     const input: CreateJobInput = {
       name: job.name,
       enabled: off ? false : job.enabled,
@@ -107,6 +111,7 @@ export function importDefinitions(db: Database, workerId: string, payload: Impor
       scheduleIntervalMinutes: job.scheduleIntervalMinutes,
       scheduleDailyTimes: job.scheduleDailyTimes,
       mappings,
+      groups,
     };
     const problem = validateJobWithMappings(input);
     if (problem) throw new ImportError(`Job "${job.name}": ${problem}`);

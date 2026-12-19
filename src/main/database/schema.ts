@@ -925,6 +925,26 @@ function initSchema(db: Database): void {
   });
   // Must stay last: it rebuilds mappings, copying the columns every step above added.
   step('job-owned mappings: job_id, sort_order, job_steps dropped', () => migrateToJobOwnedMappings(db));
+  // Plain additions after every rebuild above (a later mappings rebuild must copy group_id).
+  step('step groups: step_groups table, mappings.group_id', () => migrateToStepGroups(db));
+}
+
+/**
+ * Step groups: a job's named sets of steps that are switched on and off together. A group belongs to one job and
+ * goes with it; deleting a group leaves its steps in the job, ungrouped.
+ */
+function migrateToStepGroups(db: Database): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS step_groups (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id      INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_step_groups_job ON step_groups(job_id)');
+  addColumnIfMissing(db, 'mappings', 'group_id', 'group_id INTEGER REFERENCES step_groups(id) ON DELETE SET NULL');
 }
 
 /**
@@ -1041,6 +1061,13 @@ export function repairIntegrity(db: Database): void {
     }
     if (hasColumn(db, 'mappings', 'next_mapping_id')) {
       db.exec('UPDATE mappings SET next_mapping_id = NULL WHERE next_mapping_id NOT IN (SELECT id FROM mappings)');
+    }
+    if (tableExists(db, 'step_groups')) {
+      db.exec('DELETE FROM step_groups WHERE job_id NOT IN (SELECT id FROM jobs)');
+      db.exec(
+        `UPDATE mappings SET group_id = NULL WHERE group_id IS NOT NULL AND group_id NOT IN
+           (SELECT g.id FROM step_groups g WHERE g.job_id = mappings.job_id)`
+      );
     }
     db.exec('UPDATE run_history SET mapping_id = NULL WHERE mapping_id IS NOT NULL AND mapping_id NOT IN (SELECT id FROM mappings)');
     db.exec('UPDATE run_history SET job_id = NULL WHERE job_id IS NOT NULL AND job_id NOT IN (SELECT id FROM jobs)');

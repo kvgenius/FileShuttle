@@ -8,6 +8,7 @@ import {
   StepPreview,
 } from '../../shared/types';
 import * as repo from '../database/repository';
+import { stepRuns } from '../../shared/stepGroups';
 import { runSettings } from '../settings/appSettings';
 import { runMapping, UnzipLimits } from '../engine/mover';
 
@@ -66,7 +67,7 @@ export async function previewJob(db: Database, jobId: number): Promise<JobPrevie
   if (!job) throw new Error(`No job with id ${jobId}`);
   const steps: StepPreview[] = [];
   for (const mapping of job.steps) {
-    if (!mapping.enabled) continue;
+    if (!stepRuns(job, mapping)) continue;
     steps.push(await previewMapping(repo.toMappingConfig(mapping), { unzipLimits: runSettings.read(db).unzipLimits }));
   }
   return { jobId: job.id, jobName: job.name, steps };

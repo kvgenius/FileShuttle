@@ -9,6 +9,7 @@ import {
   RunProgressEvent,
   RunStats,
 } from '../../shared/types';
+import { stepRuns } from '../../shared/stepGroups';
 import { errorMessage } from '../utils/errors';
 import { ACTION_VERBS, countsSummary, plural, relativeTime, scheduleSummary, statusText } from '../utils/format';
 import Icon from './Icon';
@@ -70,7 +71,7 @@ export default function JobCard({ record, onChanged, machineName, placeOf }: Pro
 
   const busy = running || progress !== null;
   const empty = record.steps.length === 0;
-  const hasDestructiveStep = record.steps.some((step) => step.enabled && isDestructiveMapping(step));
+  const hasDestructiveStep = record.steps.some((step) => stepRuns(record, step) && isDestructiveMapping(step));
   const lastRun = stats?.lastRun ?? null;
   const lastStatus = lastRun ? computeRunStatus(lastRun) : null;
 
@@ -187,11 +188,13 @@ export default function JobCard({ record, onChanged, machineName, placeOf }: Pro
               const from = placeOf?.(step.sourcePath);
               const to = step.actionType !== 'delete' && step.destPath ? placeOf?.(step.destPath) : undefined;
               const crosses = !!from && !!to && from.label !== to.label;
+              const runs = stepRuns(record, step);
+              const offWhy = step.enabled ? ' (its group is off, skipped)' : ' (off, skipped)';
               return (
                 <li
                   key={`${step.id}-${i}`}
-                  className={`job-step${step.enabled ? '' : ' is-off'}`}
-                  title={`${step.name}${step.enabled ? '' : ' (off, skipped)'}${crosses ? `\nFrom ${from.label} to ${to.label}` : ''}`}
+                  className={`job-step${runs ? '' : ' is-off'}`}
+                  title={`${step.name}${runs ? '' : offWhy}${crosses ? `\nFrom ${from.label} to ${to.label}` : ''}`}
                 >
                   <span className="step-num">{i + 1}</span>
                   <span className={`action-pill ${step.actionType}`}>{ACTION_VERBS[step.actionType]}</span>

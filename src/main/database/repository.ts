@@ -6,6 +6,7 @@ import {
   FileOutcome,
   FilterRule,
   HistoryListFilter,
+  JobGroupInput,
   JobMappingInput,
   JobRecord,
   MappingConfig,
@@ -13,6 +14,8 @@ import {
   RunResult,
   RunStats,
   RunSummary,
+  StepGroup,
+  StepGroupInput,
   UpdateJobInput,
   UpdateMappingInput,
 } from '../../shared/types';
@@ -57,6 +60,7 @@ function rowToRecord(db: Database, row: Record<string, unknown>): MappingRecord 
     keepNewestPerExtension: toBool(row.keep_newest_per_extension),
     jobId: Number(row.job_id),
     sortOrder: Number(row.sort_order),
+    groupId: toInt(row.group_id),
   };
 }
 
@@ -112,13 +116,20 @@ function assertSameMachine(input: CreateMappingInput, owner: string): void {
   }
 }
 
-function insertMappingRow(db: Database, jobId: number, workerId: string, sortOrder: number, input: CreateMappingInput): number {
+function insertMappingRow(
+  db: Database,
+  jobId: number,
+  workerId: string,
+  sortOrder: number,
+  input: CreateMappingInput,
+  groupId: number | null = null
+): number {
   run(
     db,
     `INSERT INTO mappings
       (name, source_path, dest_path, recursive, action_type, conflict_policy,
-       keep_newest, keep_newest_per_extension, enabled, worker_id, job_id, sort_order)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       keep_newest, keep_newest_per_extension, enabled, worker_id, job_id, sort_order, group_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       input.name,
       input.sourcePath,
@@ -132,11 +143,20 @@ function insertMappingRow(db: Database, jobId: number, workerId: string, sortOrd
       workerId,
       jobId,
       sortOrder,
+      groupId,
     ]
   );
   const mappingId = lastInsertId(db);
   replaceFilterRules(db, mappingId, input.filters);
   return mappingId;
+}
+
+/** Puts a mapping in a group (already checked to be of its job), or in none. */
+function setMappingGroupRow(db: Database, mappingId: number, groupId: number | null): void {
+  run(db, "UPDATE mappings SET group_id = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?", [
+    groupId,
+    mappingId,
+  ]);
 }
 
 function updateMappingRow(db: Database, mappingId: number, input: UpdateMappingInput, sortOrder?: number): void {
@@ -195,7 +215,8 @@ export function addMapping(db: Database, jobId: number, input: CreateMappingInpu
     assertSameMachine(input, owner);
     const ids = jobMappingIds(db, jobId);
     const at = position == null ? ids.length : Math.max(0, Math.min(ids.length, Math.trunc(position)));
-    const id = insertMappingRow(db, jobId, owner, ids.length, input);
+    const groupId = input.groupId == null ? null : requireJobGroup(db, jobId, input.groupId).id;
+    const id = insertMappingRow(db, jobId, owner, ids.length, input, groupId);
     ids.splice(at, 0, id);
     ids.forEach((mid, index) => run(db, 'UPDATE mappings SET sort_order = ? WHERE id = ?', [index, mid]));
     bumpScheduleVersion(db, owner);
@@ -209,6 +230,10 @@ export function updateMapping(db: Database, mappingId: number, input: UpdateMapp
     const mapping = requireMapping(db, mappingId);
     assertSameMachine(input, mapping.workerId);
     updateMappingRow(db, mappingId, input);
+    // Left out, the step keeps its group (an older client sends no groupId).
+    if (input.groupId !== undefined) {
+      setMappingGroupRow(db, mappingId, input.groupId === null ? null : requireJobGroup(db, mapping.jobId, input.groupId).id);
+    }
     bumpScheduleVersion(db, mapping.workerId);
   });
 }
@@ -238,6 +263,188 @@ export function reorderMappings(db: Database, jobId: number, mappingIds: number[
     wanted.forEach((id, index) => run(db, 'UPDATE mappings SET sort_order = ? WHERE id = ?', [index, id]));
     bumpScheduleVersion(db, owner);
   });
+}
+
+// Step groups ------------------------------------------------------------------------------------------------
+// A step runs only when its own switch is on AND its group (if any) is on; see shared/stepGroups.ts.
+
+export const MAX_GROUP_NAME_LENGTH = 80;
+
+function rowToGroup(row: Record<string, unknown>): StepGroup {
+  return {
+    id: Number(row.id),
+    jobId: Number(row.job_id),
+    name: String(row.name),
+    enabled: toBool(row.enabled),
+    sortOrder: Number(row.sort_order),
+  };
+}
+
+/** A job's step groups, in order. */
+export function listJobGroups(db: Database, jobId: number): StepGroup[] {
+  return queryAll(db, 'SELECT * FROM step_groups WHERE job_id = ? ORDER BY sort_order, id', [jobId]).map(rowToGroup);
+}
+
+export function getGroup(db: Database, groupId: number): StepGroup | null {
+  const row = queryOne(db, 'SELECT * FROM step_groups WHERE id = ?', [groupId]);
+  return row ? rowToGroup(row) : null;
+}
+
+function requireGroup(db: Database, groupId: number): StepGroup {
+  const group = getGroup(db, Number(groupId));
+  if (!group) throw new Error('That group no longer exists.');
+  return group;
+}
+
+/** The group, which must be one of this job's: a step is only ever put in a group of its own job. */
+function requireJobGroup(db: Database, jobId: number, groupId: number): StepGroup {
+  const group = getGroup(db, Number(groupId));
+  if (!group || group.jobId !== jobId) throw new Error(`Group #${groupId} is not part of this job.`);
+  return group;
+}
+
+/** A group's name, trimmed; refused when empty, too long, or (ignoring case) the name of another group of the job. */
+function cleanGroupName(name: unknown, others: string[]): string {
+  if (typeof name !== 'string' || !name.trim()) throw new Error('A group needs a name.');
+  const trimmed = name.trim();
+  if (trimmed.length > MAX_GROUP_NAME_LENGTH) throw new Error(`A group name can be at most ${MAX_GROUP_NAME_LENGTH} characters.`);
+  if (others.some((other) => other.toLowerCase() === trimmed.toLowerCase())) {
+    throw new Error(`This job already has a group called "${trimmed}".`);
+  }
+  return trimmed;
+}
+
+function insertGroupRow(db: Database, jobId: number, name: string, enabled: boolean, sortOrder: number): number {
+  run(db, 'INSERT INTO step_groups (job_id, name, enabled, sort_order) VALUES (?, ?, ?, ?)', [
+    jobId,
+    name,
+    enabled ? 1 : 0,
+    sortOrder,
+  ]);
+  return lastInsertId(db);
+}
+
+/** Takes a group away; its steps stay in the job, ungrouped. */
+function deleteGroupRow(db: Database, groupId: number): void {
+  run(db, 'UPDATE mappings SET group_id = NULL WHERE group_id = ?', [groupId]);
+  run(db, 'DELETE FROM step_groups WHERE id = ?', [groupId]);
+}
+
+/** Adds a group (on unless `enabled` is false) at the end of the job's groups. Returns its id. */
+export function addGroup(db: Database, jobId: number, input: StepGroupInput): number {
+  return transaction(db, () => {
+    const owner = jobOwner(db, jobId);
+    const groups = listJobGroups(db, jobId);
+    const name = cleanGroupName(input?.name, groups.map((g) => g.name));
+    const id = insertGroupRow(db, jobId, name, input?.enabled !== false, groups.length);
+    bumpScheduleVersion(db, owner);
+    return id;
+  });
+}
+
+/** Renames a group and/or switches it; a field left out stays as it is. Returns the group as saved. */
+export function updateGroup(db: Database, groupId: number, input: Partial<StepGroupInput>): StepGroup {
+  return transaction(db, () => {
+    const group = requireGroup(db, groupId);
+    const others = listJobGroups(db, group.jobId).filter((g) => g.id !== group.id).map((g) => g.name);
+    const name = input?.name === undefined ? group.name : cleanGroupName(input.name, others);
+    const enabled = typeof input?.enabled === 'boolean' ? input.enabled : group.enabled;
+    run(
+      db,
+      "UPDATE step_groups SET name = ?, enabled = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?",
+      [name, enabled ? 1 : 0, group.id]
+    );
+    bumpOwner(db, 'jobs', group.jobId);
+    return requireGroup(db, group.id);
+  });
+}
+
+/** Switches every step of the group on or off together (their own switches are kept). */
+export function setGroupEnabled(db: Database, groupId: number, enabled: boolean): void {
+  updateGroup(db, groupId, { enabled: enabled === true });
+}
+
+/** Deletes a group. Its steps are kept, ungrouped, with their own switches as they were. */
+export function removeGroup(db: Database, groupId: number): void {
+  transaction(db, () => {
+    const group = requireGroup(db, groupId);
+    deleteGroupRow(db, group.id);
+    listJobGroups(db, group.jobId).forEach((g, index) => run(db, 'UPDATE step_groups SET sort_order = ? WHERE id = ?', [index, g.id]));
+    bumpOwner(db, 'jobs', group.jobId);
+  });
+}
+
+/** Puts a step in a group of its job, or (null) in none. */
+export function setMappingGroup(db: Database, mappingId: number, groupId: number | null): void {
+  transaction(db, () => {
+    const mapping = requireMapping(db, mappingId);
+    setMappingGroupRow(db, mapping.id, groupId == null ? null : requireJobGroup(db, mapping.jobId, groupId).id);
+    bumpScheduleVersion(db, mapping.workerId);
+  });
+}
+
+/**
+ * Makes the job's groups match `wanted` (an entry with the id of one of its groups updates it, one without adds a
+ * group, a group not listed is removed and its steps become ungrouped). Returns how steps in the same save name
+ * them: each entry's `key`, and every kept group's id as text.
+ */
+function syncJobGroups(db: Database, jobId: number, wanted: JobGroupInput[] | undefined): Map<string, number> {
+  const keys = new Map<string, number>();
+  const current = listJobGroups(db, jobId);
+  if (wanted === undefined) {
+    for (const group of current) keys.set(String(group.id), group.id);
+    return keys;
+  }
+  if (!Array.isArray(wanted)) throw new Error('The groups must be a list.');
+  const currentIds = new Set(current.map((g) => g.id));
+  const listed = new Set<number>();
+  const names: string[] = [];
+  for (const entry of wanted) {
+    if (!entry || typeof entry !== 'object') throw new Error('That is not a group.');
+    if (entry.id != null) {
+      if (!currentIds.has(entry.id) || listed.has(entry.id)) throw new Error(`Group #${entry.id} is not part of this job.`);
+      listed.add(entry.id);
+    }
+    names.push(cleanGroupName(entry.name, names));
+  }
+  for (const id of currentIds) {
+    if (!listed.has(id)) deleteGroupRow(db, id);
+  }
+  wanted.forEach((entry, index) => {
+    let id: number;
+    if (entry.id != null) {
+      id = entry.id;
+      run(
+        db,
+        `UPDATE step_groups SET name = ?, enabled = ?, sort_order = ?,
+           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`,
+        [names[index], entry.enabled !== false ? 1 : 0, index, id]
+      );
+      keys.set(String(id), id);
+    } else {
+      id = insertGroupRow(db, jobId, names[index], entry.enabled !== false, index);
+    }
+    if (typeof entry.key === 'string' && entry.key) {
+      if (keys.has(entry.key) && keys.get(entry.key) !== id) throw new Error(`Two groups use the key "${entry.key}".`);
+      keys.set(entry.key, id);
+    }
+  });
+  return keys;
+}
+
+/**
+ * The group a step in a job save asks for: by `groupKey` (see syncJobGroups), else by `groupId`. Undefined when it
+ * names none, which keeps a saved step's group.
+ */
+function groupForEntry(db: Database, jobId: number, entry: JobMappingInput, keys: Map<string, number>): number | null | undefined {
+  if (entry.groupKey !== undefined) {
+    if (entry.groupKey === null || entry.groupKey === '') return null;
+    const id = keys.get(String(entry.groupKey));
+    if (id === undefined) throw new Error(`Step "${entry.name}" names a group that is not part of this job.`);
+    return id;
+  }
+  if (entry.groupId === undefined) return undefined;
+  return entry.groupId === null ? null : requireJobGroup(db, jobId, entry.groupId).id;
 }
 
 export function getMapping(db: Database, mappingId: number): MappingRecord | null {
@@ -498,6 +705,7 @@ function rowToJob(db: Database, row: Record<string, unknown>): JobRecord {
     catchUp: toBool(row.catch_up),
     lastRunAt: row.last_run_at ? String(row.last_run_at) : null,
     steps: listJobMappings(db, id),
+    groups: listJobGroups(db, id),
   };
 }
 
@@ -511,7 +719,13 @@ function dailyTimeColumns(times: string[]): [string | null, string | null] {
  * Makes the job's mappings match `wanted`: an entry with the id of one of its mappings updates it, one without
  * an id adds a mapping, and a mapping not listed is removed. The list's order becomes the run order.
  */
-function syncJobMappings(db: Database, jobId: number, workerId: string, wanted: JobMappingInput[]): void {
+function syncJobMappings(
+  db: Database,
+  jobId: number,
+  workerId: string,
+  wanted: JobMappingInput[],
+  groupKeys: Map<string, number>
+): void {
   if (!wanted.length) throw new Error('Add at least one mapping. A job runs its mappings in order.');
   const current = new Set(jobMappingIds(db, jobId));
   const listed = new Set<number>();
@@ -525,8 +739,11 @@ function syncJobMappings(db: Database, jobId: number, workerId: string, wanted: 
   }
   wanted.forEach((entry, index) => {
     assertSameMachine(entry, workerId);
-    if (entry.id != null) updateMappingRow(db, entry.id, entry, index);
-    else insertMappingRow(db, jobId, workerId, index, entry);
+    const groupId = groupForEntry(db, jobId, entry, groupKeys);
+    if (entry.id != null) {
+      updateMappingRow(db, entry.id, entry, index);
+      if (groupId !== undefined) setMappingGroupRow(db, entry.id, groupId);
+    } else insertMappingRow(db, jobId, workerId, index, entry, groupId ?? null);
   });
 }
 
@@ -553,9 +770,10 @@ export function createJob(db: Database, input: CreateJobInput, workerId?: string
       ]
     );
     const jobId = lastInsertId(db);
+    const groupKeys = syncJobGroups(db, jobId, input.groups ?? []);
     input.mappings.forEach((mapping, index) => {
       assertSameMachine(mapping, owner);
-      insertMappingRow(db, jobId, owner, index, mapping);
+      insertMappingRow(db, jobId, owner, index, mapping, groupForEntry(db, jobId, mapping, groupKeys) ?? null);
     });
     bumpScheduleVersion(db, owner);
     return jobId;
@@ -594,7 +812,8 @@ export function updateJob(db: Database, jobId: number, input: UpdateJobInput): v
         jobId,
       ]
     );
-    if (input.mappings !== undefined) syncJobMappings(db, jobId, owner, input.mappings);
+    const groupKeys = syncJobGroups(db, jobId, input.groups);
+    if (input.mappings !== undefined) syncJobMappings(db, jobId, owner, input.mappings, groupKeys);
     bumpScheduleVersion(db, owner);
   });
 }
@@ -615,7 +834,10 @@ export function cloneJob(db: Database, jobId: number, name?: string | null): num
       scheduleType: job.scheduleType,
       scheduleIntervalMinutes: job.scheduleIntervalMinutes,
       scheduleDailyTimes: job.scheduleDailyTimes,
+      // The copy gets groups of its own, named and switched as the original's, with the same steps in them.
+      groups: job.groups.map((group) => ({ key: `g${group.id}`, name: group.name, enabled: group.enabled })),
       mappings: job.steps.map((step) => ({
+        groupKey: step.groupId == null ? null : `g${step.groupId}`,
         name: step.name,
         sourcePath: step.sourcePath,
         destPath: step.destPath,
