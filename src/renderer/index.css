@@ -2550,50 +2550,54 @@ textarea {
   }
 }
 
-/* ---------------------------------------------------------------- Step groups (job editor) */
+/* ---------------------------------------------------------------- Step groups (job editor and job cards) */
 
-.step-groups {
+/* A group drawn as a card holding its steps; see components/StepGroupBox.tsx. */
+.step-group-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin-bottom: 12px;
-}
-
-.step-groups-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: 8px;
+  padding: 8px 10px 10px;
+  border: 1px solid var(--color-border);
+  border-left: 3px solid var(--color-accent-muted);
+  border-radius: var(--radius);
+  background: var(--color-surface);
 }
 
-.step-group-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.step-group-row {
+.step-group-head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 8px 6px 10px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
-}
-
-.step-group-row input[type='text'] {
-  flex: 1;
+  gap: 8px;
   min-width: 0;
 }
 
-.step-group-row.is-off input[type='text'] {
-  opacity: 0.6;
+.step-group-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.step-group-row .toggle-row {
+.step-group-title input[type='text'] {
+  width: 100%;
+  font-weight: 600;
+}
+
+/* Per-group commands: the switch and menu today, and the place for a future "Run this group" button. */
+.step-group-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.step-group-actions:empty {
+  display: none;
+}
+
+.step-group-actions .toggle-row {
   flex-shrink: 0;
 }
 
@@ -2602,7 +2606,55 @@ textarea {
   white-space: nowrap;
 }
 
-.step-group-select {
-  flex-shrink: 0;
-  max-width: 160px;
+.step-group-card.is-off {
+  border-left-color: var(--color-border);
+}
+
+.step-group-card.is-off .step-group-title,
+.step-group-card.is-off .step-group-body,
+.step-group-card.is-off .step-group-count {
+  opacity: 0.6;
+}
+
+.step-group-add {
+  align-self: flex-start;
+}
+
+.add-row {
+  display: flex;
+  gap: 8px;
+}
+
+.add-row .add-step {
+  flex: 1;
+}
+
+.add-row .add-group {
+  flex: 0 1 auto;
+  width: auto;
+}
+
+/* The smaller, read-only box on a job card. */
+.step-group-card.compact {
+  gap: 4px;
+  padding: 6px 8px 8px;
+  background: transparent;
+}
+
+.step-group-card.compact .step-group-title {
+  font-size: 12px;
+}
+
+.step-group-card.compact .job-steps {
+  margin: 0;
+}
+
+@media (max-width: 760px) {
+  .step-group-head {
+    flex-wrap: wrap;
+  }
+
+  .step-group-title {
+    flex-basis: 140px;
+  }
 }

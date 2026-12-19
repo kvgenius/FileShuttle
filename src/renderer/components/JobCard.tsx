@@ -5,16 +5,19 @@ import {
   isDestructiveMapping,
   JobPreview,
   JobRecord,
+  MappingRecord,
   runStatusClass,
   RunProgressEvent,
   RunStats,
 } from '../../shared/types';
 import { stepRuns } from '../../shared/stepGroups';
+import { layoutSteps } from '../../shared/stepLayout';
 import { errorMessage } from '../utils/errors';
 import { ACTION_VERBS, countsSummary, plural, relativeTime, scheduleSummary, statusText } from '../utils/format';
 import Icon from './Icon';
 import PathText, { PathPlace } from './PathText';
 import PreviewDialog from './PreviewDialog';
+import StepGroupBox from './StepGroupBox';
 import { OverflowMenu } from './ui';
 
 function progressLine(p: RunProgressEvent): string {
@@ -148,6 +151,36 @@ export default function JobCard({ record, onChanged, machineName, placeOf }: Pro
 
   const edit = () => navigate(`/jobs/${record.id}`);
 
+  /** One step's line, numbered in run order. Inside a group's box, the box shows whether the group is off. */
+  const renderStep = (step: MappingRecord, i: number, inGroup: boolean) => {
+    const from = placeOf?.(step.sourcePath);
+    const to = step.actionType !== 'delete' && step.destPath ? placeOf?.(step.destPath) : undefined;
+    const crosses = !!from && !!to && from.label !== to.label;
+    const runs = stepRuns(record, step);
+    const offWhy = step.enabled ? ' (its group is off, skipped)' : ' (off, skipped)';
+    return (
+      <li
+        key={`${step.id}-${i}`}
+        className={`job-step${(inGroup ? step.enabled : runs) ? '' : ' is-off'}`}
+        title={`${step.name}${runs ? '' : offWhy}${crosses ? `\nFrom ${from.label} to ${to.label}` : ''}`}
+      >
+        <span className="step-num">{i + 1}</span>
+        <span className={`action-pill ${step.actionType}`}>{ACTION_VERBS[step.actionType]}</span>
+        <span className="route">
+          <PathText path={step.sourcePath} place={from} />
+          {step.actionType !== 'delete' && (
+            <>
+              <span className={crosses ? 'route-arrow crosses' : 'route-arrow'}>
+                <Icon name="arrow" size={13} />
+              </span>
+              <PathText path={step.destPath} place={to} />
+            </>
+          )}
+        </span>
+      </li>
+    );
+  };
+
   return (
     <article className={`card job-card${record.enabled ? '' : ' is-off'}`}>
       <div className="job-card-main">
@@ -184,32 +217,15 @@ export default function JobCard({ record, onChanged, machineName, placeOf }: Pro
           <p className="muted" style={{ margin: '12px 0 0' }}>No steps yet. Edit the job to add what it should do.</p>
         ) : (
           <ol className="job-steps">
-            {record.steps.map((step, i) => {
-              const from = placeOf?.(step.sourcePath);
-              const to = step.actionType !== 'delete' && step.destPath ? placeOf?.(step.destPath) : undefined;
-              const crosses = !!from && !!to && from.label !== to.label;
-              const runs = stepRuns(record, step);
-              const offWhy = step.enabled ? ' (its group is off, skipped)' : ' (off, skipped)';
+            {layoutSteps(record.steps, (step) => step.groupId, (record.groups ?? []).map((g) => g.id)).map((block) => {
+              if (block.kind === 'step') return renderStep(block.step, block.index, false);
+              // A group with no steps has nothing to show here.
+              const group = record.groups.find((g) => g.id === block.key);
+              if (!group || block.steps.length === 0) return null;
               return (
-                <li
-                  key={`${step.id}-${i}`}
-                  className={`job-step${runs ? '' : ' is-off'}`}
-                  title={`${step.name}${runs ? '' : offWhy}${crosses ? `\nFrom ${from.label} to ${to.label}` : ''}`}
-                >
-                  <span className="step-num">{i + 1}</span>
-                  <span className={`action-pill ${step.actionType}`}>{ACTION_VERBS[step.actionType]}</span>
-                  <span className="route">
-                    <PathText path={step.sourcePath} place={from} />
-                    {step.actionType !== 'delete' && (
-                      <>
-                        <span className={crosses ? 'route-arrow crosses' : 'route-arrow'}>
-                          <Icon name="arrow" size={13} />
-                        </span>
-                        <PathText path={step.destPath} place={to} />
-                      </>
-                    )}
-                  </span>
-                </li>
+                <StepGroupBox key={`g${group.id}`} label={`Group ${group.name}`} title={group.name} enabled={group.enabled} className="compact">
+                  <ol className="job-steps">{block.steps.map((placed) => renderStep(placed.step, placed.index, true))}</ol>
+                </StepGroupBox>
               );
             })}
           </ol>
