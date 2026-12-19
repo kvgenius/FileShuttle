@@ -158,8 +158,14 @@ export function createHandlers(deps: HandlerDeps): HandlerMap {
       changed();
     },
 
-    'jobs:reorderMappings': (jobId: number, mappingIds: number[]) => {
-      repo.reorderMappings(db(), Number(jobId), mappingIds);
+    // Either the full new order (`mappingIds`), or `{ mappingId, position }` to move one mapping to
+    // step `position` (from 1) and shift the others; a position outside 1..step count is refused.
+    'jobs:reorderMappings': (jobId: number, order: number[] | { mappingId: number; position: number }) => {
+      if (order && typeof order === 'object' && !Array.isArray(order)) {
+        repo.moveMapping(db(), Number(jobId), Number(order.mappingId), order.position);
+      } else {
+        repo.reorderMappings(db(), Number(jobId), order);
+      }
       changed();
     },
 

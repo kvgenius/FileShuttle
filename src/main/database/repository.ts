@@ -18,6 +18,7 @@ import {
 } from '../../shared/types';
 import { normalizeFilterGroups } from '../../shared/filterGroups';
 import { normalizeDailyTimes } from '../../shared/schedule';
+import { moveToPosition } from '../../shared/stepPosition';
 import { lastInsertId, queryAll, queryOne, run, toBool, toInt } from './dbHelpers';
 import { bumpScheduleVersion, getLocalWorkerId, ownerOf } from './workers';
 
@@ -248,6 +249,16 @@ export function reorderMappings(db: Database, jobId: number, mappingIds: number[
     if (!same) throw new Error("The new order must list each of the job's mappings exactly once.");
     wanted.forEach((id, index) => run(db, 'UPDATE mappings SET sort_order = ? WHERE id = ?', [index, id]));
     bumpScheduleVersion(db, owner);
+  });
+}
+
+/** Moves one mapping of a job to step `position` (from 1); the others shift to make room. */
+export function moveMapping(db: Database, jobId: number, mappingId: number, position: unknown): void {
+  transaction(db, () => {
+    const current = jobMappingIds(db, jobId);
+    const from = current.indexOf(Number(mappingId));
+    if (from < 0) throw new Error('That mapping is not part of this job.');
+    reorderMappings(db, jobId, moveToPosition(current, from, position));
   });
 }
 
