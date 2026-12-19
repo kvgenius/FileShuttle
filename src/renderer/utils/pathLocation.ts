@@ -113,6 +113,32 @@ export function buildPlaces<J extends JobLike>(
 }
 
 /**
+ * The places of one job being edited, colored exactly as the Jobs page colors them: `jobs` is every saved job,
+ * and `current` (this job as the editor holds it, unsaved changes included) takes the place of the saved copy
+ * with `currentId`. `show` is false when the Jobs page would show no colors (everything is in one place).
+ */
+export function editorPlaces<J extends JobLike & { id?: number }>(
+  jobs: J[],
+  currentId: number | undefined,
+  current: JobLike,
+  machines: MachineRef[]
+): { show: boolean; legend: PlaceLegendItem[]; placeOf: (path: string) => PlaceLegendItem | undefined } {
+  const all: JobLike[] = [...jobs.filter((j) => currentId === undefined || j.id !== currentId), current];
+  const places = buildPlaces(all, machines);
+  const placeOf = places.placeOf(current);
+  const mine = new Map<string, PlaceLegendItem>();
+  for (const step of current.steps) {
+    const paths = step.actionType === 'delete' || !step.destPath ? [step.sourcePath] : [step.sourcePath, step.destPath];
+    for (const path of paths) {
+      const place = path ? placeOf(path) : undefined;
+      if (place) mine.set(place.label, place);
+    }
+  }
+  const legend = [...mine.values()].sort((a, b) => a.color - b.color);
+  return { show: places.legend.length > 1, legend, placeOf };
+}
+
+/**
  * One color per location key, stable while the set of machines stays the same: paired machines first, in the
  * order given, then every other location by name. Past the palette's size colors repeat.
  */
