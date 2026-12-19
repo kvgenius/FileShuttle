@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { computeRunStatus, JobRecord, RunProgressEvent, RunResult } from '../../shared/types';
 import type { FileOutcome, MappingConfig } from '../../shared/types';
 import type { UndoCommand, WorkerToHub } from '../../shared/workerProtocol';
+import { runnableSteps } from '../../shared/stepGroups';
 import { toMappingConfig } from '../database/repository';
 import type { RunSettings } from '../settings/appSettings';
 import { RunProgress, runMapping } from '../engine/mover';
@@ -126,7 +127,7 @@ export class RunExecutor {
     const { workerId } = this.deps;
     const results: RunResult[] = [];
     let triggeredByRunUid: string | null = null;
-    const steps = job.steps.filter((step) => step.enabled);
+    const steps = runnableSteps(job);
 
     for (const [index, mapping] of steps.entries()) {
       if (signal.aborted) break;

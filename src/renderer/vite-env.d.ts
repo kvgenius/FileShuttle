@@ -25,6 +25,8 @@ import type {
   RunStats,
   RunProgressEvent,
   RunSummary,
+  StepGroup,
+  StepGroupInput,
   StepPreview,
   UnzipLimitsSetting,
   UpdateCheckResult,
@@ -54,6 +56,12 @@ interface FileShuttleAPI {
     updateMapping: (mappingId: number, input: UpdateMappingInput) => Promise<void>;
     removeMapping: (mappingId: number) => Promise<void>;
     reorderMappings: (jobId: number, mappingIds: number[]) => Promise<void>;
+    /** Step groups: a step runs only when it is on AND its group (if any) is on. */
+    addGroup: (jobId: number, input: StepGroupInput) => Promise<number>;
+    updateGroup: (groupId: number, input: Partial<StepGroupInput>) => Promise<StepGroup>;
+    removeGroup: (groupId: number) => Promise<void>;
+    setGroupEnabled: (groupId: number, enabled: boolean) => Promise<void>;
+    setMappingGroup: (mappingId: number, groupId: number | null) => Promise<void>;
     setEnabled: (id: number, enabled: boolean) => Promise<void>;
     getStats: (id: number) => Promise<RunStats>;
     preview: (id: number) => Promise<JobPreview>;

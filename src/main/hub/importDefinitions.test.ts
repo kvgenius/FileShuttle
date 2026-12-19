@@ -49,6 +49,18 @@ function pcData() {
 }
 
 describe('importDefinitions', () => {
+  it('brings each job’s step groups along, switched as they were, with the same steps in them', () => {
+    repo.createJob(pc, {
+      ...jobInput('grouped', []),
+      groups: [{ key: 'g', name: 'Weekends', enabled: false }],
+      mappings: [{ ...base('a'), groupKey: 'g' }, base('b')],
+    });
+    importDefinitions(hubDb, workerId, exportDefinitions(pc));
+    const [job] = repo.listJobs(hubDb, false, workerId);
+    expect(job.groups.map((g) => [g.name, g.enabled])).toEqual([['Weekends', false]]);
+    expect(job.steps.map((s) => s.groupId)).toEqual([job.groups[0].id, null]);
+  });
+
   it('creates every job with its own mappings on the machine, with new ids, steps in order, filters and the last run kept', () => {
     const before = getLocalWorkerId(hubDb);
     const result = importDefinitions(hubDb, workerId, pcData());
