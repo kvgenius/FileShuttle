@@ -2,7 +2,15 @@ import { useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react
 import { useNavigate, useParams } from 'react-router-dom';
 import { MAX_DAILY_TIMES } from '../../shared/schedule';
 import { cleanFolderInput } from '../../shared/pathSafety';
-import { moveToPosition, stepPositionError } from '../../shared/stepPosition';
+import { moveToPosition } from '../../shared/stepPosition';
+import {
+  groupTogether,
+  layoutSteps,
+  moveGroup,
+  moveStep,
+  moveStepToGroup,
+  stepPositionProblem,
+} from '../../shared/stepLayout';
 import { CreateMappingInput, JobRecord, ScheduleType, StepPreview, WorkerInfo } from '../../shared/types';
 import Icon from '../components/Icon';
 import MappingFields, {
@@ -14,6 +22,7 @@ import MappingFields, {
 } from '../components/MappingFields';
 import PathText from '../components/PathText';
 import PreviewDialog from '../components/PreviewDialog';
+import StepGroupBox from '../components/StepGroupBox';
 import { RunGroupButton, RunStepButton, StepByStepButton } from '../components/StepRunner';
 import { Drawer, OverflowMenu, Segmented, Switch } from '../components/ui';
 import { AutoSaver, type AutosaveStatus, type SaveOutcome } from '../utils/autosave';
@@ -97,6 +106,8 @@ function JobEditor() {
   // Step groups, and which group each step (by draft key) is in. A step runs only when it AND its group are on.
   const [groups, setGroups] = useState<GroupDraft[]>([]);
   const [stepGroups, setStepGroups] = useState<Record<string, string | null>>({});
+  // Set when loading put a group's spread-out steps together, which changes the job's run order once saved.
+  const [regrouped, setRegrouped] = useState(false);
   // The one step open in the side panel (or full-screen sheet on a phone), by draft key.
   const [editing, setEditing] = useState<string | null>(null);
   const [workers, setWorkers] = useState<WorkerInfo[]>([]);
@@ -113,6 +124,9 @@ function JobEditor() {
   const [movedFrom, setMovedFrom] = useState<string | null>(null);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState<number | null>(null);
+  const [confirmRemoveGroup, setConfirmRemoveGroup] = useState<string | null>(null);
+  // The step (by draft key) whose "Move to group" choice is open.
+  const [groupTarget, setGroupTarget] = useState<string | null>(null);
   // Ids the server gave new steps and groups (see SavedIds), and the machine the job is saved on.
   const savedIds = useRef<SavedIds>(emptySavedIds());
   const savedWorker = useRef<string | null>(null);
@@ -140,19 +154,26 @@ function JobEditor() {
         setWorkerId(record.workerId);
         savedWorker.current = record.workerId;
         const loadedDrafts = record.steps.map(draftFromRecord);
-        setDrafts(loadedDrafts);
-        setGroups((record.groups ?? []).map((g) => ({ key: `g${g.id}`, id: g.id, name: g.name, enabled: g.enabled })));
-        setStepGroups(
-          Object.fromEntries(
-            loadedDrafts.map((d, i) => [d.key, record.steps[i].groupId == null ? null : `g${record.steps[i].groupId}`])
-          )
+        const loadedGroups = (record.groups ?? []).map((g) => ({ key: `g${g.id}`, id: g.id, name: g.name, enabled: g.enabled }));
+        const loadedStepGroups: Record<string, string | null> = Object.fromEntries(
+          loadedDrafts.map((d, i) => [d.key, record.steps[i].groupId == null ? null : `g${record.steps[i].groupId}`])
         );
+        // Each group's steps are shown (and so run) together, at its first step. A job saved elsewhere may have
+        // them spread out; say so, since the next save keeps the order shown.
+        const ordered = groupTogether(loadedDrafts, (d) => loadedStepGroups[d.key], loadedGroups.map((g) => g.key));
+        setRegrouped(ordered.some((d, i) => d !== loadedDrafts[i]));
+        setDrafts(ordered);
+        setGroups(loadedGroups);
+        setStepGroups(loadedStepGroups);
         setLoaded(true);
       });
     }
   }, [jobId]);
 
   const groupOf = (draftKey: string): GroupDraft | null => groups.find((g) => g.key === stepGroups[draftKey]) ?? null;
+  const groupKeyOf = (draft: MappingDraft): string | null => groupOf(draft.key)?.key ?? null;
+  const groupKeys = groups.map((g) => g.key);
+  const groupName = (key: string) => groups.find((g) => g.key === key)?.name.trim() || 'Unnamed group';
   const formState: JobFormState = {
     name,
     enabled,
@@ -173,6 +194,7 @@ function JobEditor() {
   useEffect(() => {
     if (loaded && baseline === null) setBaseline(signature);
   }, [loaded, baseline, signature]);
+  // Only a new job (which has no autosave) asks before leaving with changes; it is never regrouped.
   const dirty = baseline !== null && baseline !== signature;
 
   const selected = workers.find((w) => w.id === workerId) ?? null;
@@ -184,9 +206,12 @@ function JobEditor() {
     setDrafts((list) => list.map((d) => (d.key === key ? draft : d)));
     if (error?.key === key) setError(null);
   };
-  const addStep = () => {
+  /** A new step at the end of the job, or at the end of the group `groupKey`. */
+  const addStep = (groupKey: string | null = null) => {
     const draft = emptyDraft();
-    setDrafts((list) => [...list, draft]);
+    const list = [...drafts, draft];
+    setDrafts([...(groupKey ? moveStepToGroup(list, groupKeyOf, groupKeys, list.length - 1, groupKey) : list)]);
+    if (groupKey) setStepGroups((map) => ({ ...map, [draft.key]: groupKey }));
     setEditing(draft.key);
   };
   const duplicate = (index: number) => {
@@ -200,35 +225,54 @@ function JobEditor() {
     setDrafts((list) => list.filter((_, i) => i !== index));
     setConfirmRemove(null);
   };
-  const move = (index: number, delta: number) => {
-    const target = index + delta;
-    if (target < 0 || target >= drafts.length) return;
-    const next = [...drafts];
-    [next[index], next[target]] = [next[target], next[index]];
-    setDrafts(next);
-  };
+  // Up and down pass the neighbouring card (a step or a whole group); a grouped step moves only within its group.
+  const canMove = (index: number, delta: -1 | 1) => moveStep(drafts, groupKeyOf, groupKeys, index, delta) !== drafts;
+  const move = (index: number, delta: -1 | 1) => setDrafts([...moveStep(drafts, groupKeyOf, groupKeys, index, delta)]);
+  const canMoveGroup = (key: string, delta: -1 | 1) => moveGroup(drafts, groupKeyOf, groupKeys, key, delta) !== drafts;
+  const moveGroupBy = (key: string, delta: -1 | 1) => setDrafts([...moveGroup(drafts, groupKeyOf, groupKeys, key, delta)]);
   // Moving one step straight to a typed step number (from 1): the step, the text typed, and why it was refused.
   const [moveTarget, setMoveTarget] = useState<{ key: string; text: string; error: string | null } | null>(null);
   const moveTo = () => {
     if (!moveTarget) return;
     const from = drafts.findIndex((d) => d.key === moveTarget.key);
-    const problem = stepPositionError(moveTarget.text, drafts.length);
-    if (from < 0 || problem) {
-      setMoveTarget({ ...moveTarget, error: problem ?? 'That step is no longer in this job.' });
+    const problem = stepPositionProblem(drafts, groupKeyOf, groupKeys, from, moveTarget.text, groupName);
+    if (problem) {
+      setMoveTarget({ ...moveTarget, error: problem });
       return;
     }
-    setDrafts(moveToPosition(drafts, from, moveTarget.text));
+    setDrafts(groupTogether(moveToPosition(drafts, from, moveTarget.text), groupKeyOf, groupKeys));
     setMoveTarget(null);
   };
   const setStepEnabled = (index: number, on: boolean) => update(drafts[index].key, { ...drafts[index], enabled: on });
 
-  const addGroup = () => setGroups((list) => [...list, { key: newGroupKey(), name: freshGroupName(list), enabled: true }]);
+  /** A new, empty group (its card shows after the steps). Returns its key. */
+  const addGroup = (): string => {
+    const group = { key: newGroupKey(), name: freshGroupName(groups), enabled: true };
+    setGroups([...groups, group]);
+    return group.key;
+  };
   const changeGroup = (key: string, change: Partial<GroupDraft>) =>
     setGroups((list) => list.map((g) => (g.key === key ? { ...g, ...change } : g)));
-  // Its steps stay in the job, ungrouped (groupOf finds no group for them any more).
-  const removeGroup = (key: string) => setGroups((list) => list.filter((g) => g.key !== key));
-  const setStepGroup = (draftKey: string, groupKey: string | null) =>
-    setStepGroups((map) => ({ ...map, [draftKey]: groupKey }));
+  // Its steps stay in the job where they are, ungrouped (groupOf finds no group for them any more).
+  const removeGroup = (key: string) => {
+    setGroups((list) => list.filter((g) => g.key !== key));
+    setConfirmRemoveGroup(null);
+  };
+  /** Puts the step in the group `groupKey` (null: no group; 'new': a new group of its own). */
+  const setStepGroup = (draftKey: string, groupKey: string | null) => {
+    setGroupTarget(null);
+    const index = drafts.findIndex((d) => d.key === draftKey);
+    if (index < 0) return;
+    let keys = groupKeys;
+    let target = groupKey;
+    if (groupKey === 'new') {
+      target = newGroupKey();
+      keys = [...groupKeys, target];
+      setGroups([...groups, { key: target, name: freshGroupName(groups), enabled: true }]);
+    }
+    setDrafts([...moveStepToGroup(drafts, groupKeyOf, keys, index, target)]);
+    setStepGroups((map) => ({ ...map, [draftKey]: target }));
+  };
 
   const label = (index: number) => stepLabel(drafts, index);
 
@@ -400,6 +444,94 @@ function JobEditor() {
   const pageError = error && !(error.key && error.key === editing) ? error.text : null;
   const removeTarget = confirmRemove !== null ? drafts[confirmRemove] : null;
   const saveStatus = statusText(status);
+  // A step's or group's saved id: loaded with the job, or handed back by an autosave (which never rewrites the form).
+  const savedStepId = (draft: MappingDraft) => draft.id ?? savedIds.current.steps.get(draft.key);
+  const savedGroupId = (group: GroupDraft) => group.id ?? savedIds.current.groups.get(group.key);
+  const groupTargetIndex = groupTarget ? drafts.findIndex((d) => d.key === groupTarget) : -1;
+  const removeGroupTarget = confirmRemoveGroup ? groups.find((g) => g.key === confirmRemoveGroup) ?? null : null;
+
+  // The cards to show: each group holding its steps (where its first step runs), ungrouped steps on their own.
+  const layout = layoutSteps(drafts, groupKeyOf, groupKeys);
+
+  /** One step's row. Inside a group card (`group` set), the card shows whether the group is off. */
+  const renderStep = (draft: MappingDraft, i: number, group: GroupDraft | null) => {
+    const source = cleanFolderInput(draft.sourcePath);
+    const dest = cleanFolderInput(draft.destPath);
+    const from = source ? placeOf(source) : undefined;
+    const to = draft.actionType !== 'delete' && dest ? placeOf(dest) : undefined;
+    const crosses = !!from && !!to && from.label !== to.label;
+    return (
+      <li key={draft.key} className={`step-row${draft.enabled ? '' : ' is-off'}${error?.key === draft.key ? ' has-error' : ''}`}>
+        {drafts.length > 1 && (
+          <div className="step-order">
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => move(i, -1)}
+              disabled={!canMove(i, -1)}
+              aria-label={`Move ${label(i)} up`}
+              title={group ? 'Move up within the group' : 'Move up'}
+            >
+              <Icon name="up" size={16} />
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => move(i, 1)}
+              disabled={!canMove(i, 1)}
+              aria-label={`Move ${label(i)} down`}
+              title={group ? 'Move down within the group' : 'Move down'}
+            >
+              <Icon name="down" size={16} />
+            </button>
+          </div>
+        )}
+        <button type="button" className="step-open" onClick={() => setEditing(draft.key)} title="Edit this step">
+          <span className="step-badge">{i + 1}</span>
+          <span className="step-name">
+            <span>{draft.name.trim() || 'Untitled step'}</span>
+            {!draft.enabled && <span className="badge subtle">Off</span>}
+          </span>
+          <span className="route">
+            <span className={`action-pill ${draft.actionType}`}>{ACTION_VERBS[draft.actionType]}</span>
+            <PathText path={source} empty="No folder yet" place={from} />
+            {draft.actionType !== 'delete' && (
+              <>
+                <span className={crosses ? 'route-arrow crosses' : 'route-arrow'}>
+                  <Icon name="arrow" size={13} />
+                </span>
+                <PathText path={dest} empty="No destination yet" place={to} />
+              </>
+            )}
+          </span>
+        </button>
+        <RunStepButton jobId={jobId} mappingId={savedStepId(draft)} label={label(i)} />
+        <OverflowMenu
+          label={`Actions for ${label(i)}`}
+          items={[
+            { label: 'Edit', icon: 'edit', onSelect: () => setEditing(draft.key) },
+            { label: 'Preview', icon: 'eye', onSelect: () => void openPreview(i) },
+            { label: 'Duplicate', icon: 'copy', onSelect: () => duplicate(i) },
+            ...(drafts.length > 1
+              ? [{ label: 'Move to…', icon: 'down' as const, onSelect: () => setMoveTarget({ key: draft.key, text: String(i + 1), error: null }) }]
+              : []),
+            {
+              label: 'Move to group…',
+              icon: 'folder',
+              title: 'Put this step in a group, or take it out of one',
+              onSelect: () => setGroupTarget(draft.key),
+            },
+            {
+              label: draft.enabled ? 'Turn off' : 'Turn on',
+              icon: 'stop',
+              onSelect: () => setStepEnabled(i, !draft.enabled),
+            },
+            { label: 'Remove', icon: 'trash', danger: true, onSelect: () => setConfirmRemove(i) },
+          ]}
+        />
+      </li>
+    );
+  };
 
   return (
     <div className="page editor" onChangeCapture={noteChange} onBlurCapture={flushOnBlur}>
@@ -578,151 +710,127 @@ function JobEditor() {
           </ul>
         )}
 
-        <div className="step-groups" aria-label="Step groups">
-          <div className="step-groups-head">
-            <span className="field-hint" style={{ margin: 0, fontWeight: 600, fontSize: 13 }}>Groups</span>
-            <button type="button" className="text" onClick={addGroup}>
-              <Icon name="plus" size={14} />
-              Add group
-            </button>
-          </div>
-          {groups.length === 0 ? (
-            <p className="hint" style={{ margin: 0 }}>
-              Put steps in a group to switch them on and off together.
+        {regrouped && (
+          <div className="notice">
+            <Icon name="alert" size={16} />
+            <p>
+              Some groups had steps spread out in the job. Each group&apos;s steps are now listed together, where its
+              first step was, and they run in the order shown once your next change saves.
             </p>
-          ) : (
-            <ul className="step-group-list">
-              {groups.map((group) => {
-                const count = drafts.filter((d) => groupOf(d.key)?.key === group.key).length;
-                return (
-                  <li key={group.key} className={`step-group-row${group.enabled ? '' : ' is-off'}`}>
-                    <input
-                      type="text"
-                      aria-label="Group name"
-                      value={group.name}
-                      maxLength={80}
-                      onChange={(e) => changeGroup(group.key, { name: e.target.value })}
-                    />
-                    <span className="muted step-group-count">
-                      {count} step{count === 1 ? '' : 's'}
-                    </span>
+          </div>
+        )}
+
+        <ol className="step-list">
+          {layout.map((block) => {
+            if (block.kind === 'step') return renderStep(block.step, block.index, null);
+            const group = groups.find((g) => g.key === block.key);
+            if (!group) return null;
+            const groupLabel = group.name.trim() || 'Unnamed group';
+            const hasSteps = block.steps.length > 0;
+            return (
+              <StepGroupBox
+                key={group.key}
+                label={`Group ${groupLabel}`}
+                enabled={group.enabled}
+                count={block.steps.length}
+                offBadge={false}
+                lead={
+                  layout.length > 1 && (
+                    <div className="step-order">
+                      <button
+                        type="button"
+                        className="icon-button"
+                        onClick={() => moveGroupBy(group.key, -1)}
+                        disabled={!canMoveGroup(group.key, -1)}
+                        aria-label={`Move group ${groupLabel} up`}
+                        title={hasSteps ? 'Move the group up' : 'Add a step to place this group'}
+                      >
+                        <Icon name="up" size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button"
+                        onClick={() => moveGroupBy(group.key, 1)}
+                        disabled={!canMoveGroup(group.key, 1)}
+                        aria-label={`Move group ${groupLabel} down`}
+                        title={hasSteps ? 'Move the group down' : 'Add a step to place this group'}
+                      >
+                        <Icon name="down" size={16} />
+                      </button>
+                    </div>
+                  )
+                }
+                title={
+                  <input
+                    type="text"
+                    aria-label="Group name"
+                    value={group.name}
+                    maxLength={80}
+                    onChange={(e) => changeGroup(group.key, { name: e.target.value })}
+                  />
+                }
+                actions={
+                  <>
                     <Switch
                       checked={group.enabled}
                       onChange={(on) => changeGroup(group.key, { enabled: on })}
                       label={group.enabled ? 'On' : 'Off'}
                     />
-                    <RunGroupButton jobId={jobId} groupId={group.id} label={group.name} />
-                    <button
-                      type="button"
-                      className="icon-button danger"
-                      title="Delete this group (its steps stay, ungrouped)"
-                      aria-label={`Delete group ${group.name.trim() || 'without a name'}`}
-                      onClick={() => removeGroup(group.key)}
-                    >
-                      <Icon name="trash" size={16} />
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-
-        <ol className="step-list">
-          {drafts.map((draft, i) => {
-            const source = cleanFolderInput(draft.sourcePath);
-            const dest = cleanFolderInput(draft.destPath);
-            const from = source ? placeOf(source) : undefined;
-            const to = draft.actionType !== 'delete' && dest ? placeOf(dest) : undefined;
-            const crosses = !!from && !!to && from.label !== to.label;
-            const group = groupOf(draft.key);
-            const groupOff = !!group && !group.enabled;
-            return (
-              <li
-                key={draft.key}
-                className={`step-row${draft.enabled && !groupOff ? '' : ' is-off'}${error?.key === draft.key ? ' has-error' : ''}`}
+                    <RunGroupButton jobId={jobId} groupId={savedGroupId(group)} label={groupLabel} />
+                    <OverflowMenu
+                      label={`Actions for group ${groupLabel}`}
+                      items={[
+                        { label: 'Add step', icon: 'plus', onSelect: () => addStep(group.key) },
+                        {
+                          label: group.enabled ? 'Turn off' : 'Turn on',
+                          icon: 'stop',
+                          onSelect: () => changeGroup(group.key, { enabled: !group.enabled }),
+                        },
+                        {
+                          label: 'Delete group',
+                          icon: 'trash',
+                          danger: true,
+                          title: 'Its steps stay in the job, ungrouped',
+                          onSelect: () => setConfirmRemoveGroup(group.key),
+                        },
+                      ]}
+                    />
+                  </>
+                }
+                footer={
+                  <button type="button" className="text step-group-add" onClick={() => addStep(group.key)}>
+                    <Icon name="plus" size={14} />
+                    Add step to this group
+                  </button>
+                }
               >
-                {drafts.length > 1 && (
-                  <div className="step-order">
-                    <button type="button" className="icon-button" onClick={() => move(i, -1)} disabled={i === 0} aria-label={`Move ${label(i)} up`} title="Move up">
-                      <Icon name="up" size={16} />
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-button"
-                      onClick={() => move(i, 1)}
-                      disabled={i === drafts.length - 1}
-                      aria-label={`Move ${label(i)} down`}
-                      title="Move down"
-                    >
-                      <Icon name="down" size={16} />
-                    </button>
-                  </div>
+                {hasSteps ? (
+                  <ol className="step-list">{block.steps.map((placed) => renderStep(placed.step, placed.index, group))}</ol>
+                ) : (
+                  <p className="hint" style={{ margin: 0 }}>
+                    No steps yet. Add one here, or use Move to group on a step.
+                  </p>
                 )}
-                <button type="button" className="step-open" onClick={() => setEditing(draft.key)} title="Edit this step">
-                  <span className="step-badge">{i + 1}</span>
-                  <span className="step-name">
-                    <span>{draft.name.trim() || 'Untitled step'}</span>
-                    {!draft.enabled && <span className="badge subtle">Off</span>}
-                    {draft.enabled && groupOff && <span className="badge subtle">Group off</span>}
-                  </span>
-                  <span className="route">
-                    <span className={`action-pill ${draft.actionType}`}>{ACTION_VERBS[draft.actionType]}</span>
-                    <PathText path={source} empty="No folder yet" place={from} />
-                    {draft.actionType !== 'delete' && (
-                      <>
-                        <span className={crosses ? 'route-arrow crosses' : 'route-arrow'}>
-                          <Icon name="arrow" size={13} />
-                        </span>
-                        <PathText path={dest} empty="No destination yet" place={to} />
-                      </>
-                    )}
-                  </span>
-                </button>
-                {groups.length > 0 && (
-                  <select
-                    className="step-group-select"
-                    aria-label={`Group of ${label(i)}`}
-                    title="The group this step is in"
-                    value={group?.key ?? ''}
-                    onChange={(e) => setStepGroup(draft.key, e.target.value || null)}
-                  >
-                    <option value="">No group</option>
-                    {groups.map((g) => (
-                      <option key={g.key} value={g.key}>
-                        {g.name.trim() || 'Unnamed group'}
-                        {g.enabled ? '' : ' (off)'}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <RunStepButton jobId={jobId} mappingId={draft.id} label={label(i)} />
-                <OverflowMenu
-                  label={`Actions for ${label(i)}`}
-                  items={[
-                    { label: 'Edit', icon: 'edit', onSelect: () => setEditing(draft.key) },
-                    { label: 'Preview', icon: 'eye', onSelect: () => void openPreview(i) },
-                    { label: 'Duplicate', icon: 'copy', onSelect: () => duplicate(i) },
-                    ...(drafts.length > 1
-                      ? [{ label: 'Move to…', icon: 'down' as const, onSelect: () => setMoveTarget({ key: draft.key, text: String(i + 1), error: null }) }]
-                      : []),
-                    {
-                      label: draft.enabled ? 'Turn off' : 'Turn on',
-                      icon: 'stop',
-                      onSelect: () => setStepEnabled(i, !draft.enabled),
-                    },
-                    { label: 'Remove', icon: 'trash', danger: true, onSelect: () => setConfirmRemove(i) },
-                  ]}
-                />
-              </li>
+              </StepGroupBox>
             );
           })}
         </ol>
 
-        <button type="button" className="outline add-step" onClick={addStep}>
-          <Icon name="plus" size={16} />
-          {drafts.length ? 'Add step' : 'Add the first step'}
-        </button>
+        <div className="add-row">
+          <button type="button" className="outline add-step" onClick={() => addStep()}>
+            <Icon name="plus" size={16} />
+            {drafts.length ? 'Add step' : 'Add the first step'}
+          </button>
+          <button
+            type="button"
+            className="outline add-step add-group"
+            onClick={addGroup}
+            title="Steps in a group are switched on and off together"
+          >
+            <Icon name="plus" size={16} />
+            Add group
+          </button>
+        </div>
       </section>
 
       {isNew && (
@@ -835,6 +943,72 @@ function JobEditor() {
               <button type="submit" className="primary">Move step</button>
             </div>
           </form>
+        </div>
+      )}
+
+      {groupTarget && groupTargetIndex >= 0 && (
+        <div className="dialog-overlay">
+          <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="move-group-title">
+            <h3 id="move-group-title">Move {label(groupTargetIndex)} to a group</h3>
+            <p className="muted">
+              A step joins the end of the group&apos;s steps. Steps in a group are switched on and off together.
+            </p>
+            <div className="choice-grid" role="radiogroup" aria-label="Group">
+              {groups.map((g) => {
+                const count = drafts.filter((d) => groupKeyOf(d) === g.key).length;
+                const current = groupKeyOf(drafts[groupTargetIndex]) === g.key;
+                return (
+                  <button
+                    key={g.key}
+                    type="button"
+                    role="radio"
+                    aria-checked={current}
+                    className={`choice${current ? ' selected' : ''}`}
+                    onClick={() => setStepGroup(groupTarget, g.key)}
+                  >
+                    <strong>{g.name.trim() || 'Unnamed group'}</strong>
+                    <span>
+                      {count} step{count === 1 ? '' : 's'}
+                      {g.enabled ? '' : ' · off'}
+                    </span>
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={groupKeyOf(drafts[groupTargetIndex]) === null}
+                className={`choice${groupKeyOf(drafts[groupTargetIndex]) === null ? ' selected' : ''}`}
+                onClick={() => setStepGroup(groupTarget, null)}
+              >
+                <strong>No group</strong>
+                <span>A step on its own</span>
+              </button>
+              <button type="button" role="radio" aria-checked={false} className="choice" onClick={() => setStepGroup(groupTarget, 'new')}>
+                <strong>New group</strong>
+                <span>Start a group with this step in it</span>
+              </button>
+            </div>
+            <div className="dialog-actions">
+              <button type="button" className="outline" onClick={() => setGroupTarget(null)}>Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {removeGroupTarget && (
+        <div className="dialog-overlay">
+          <div className="dialog" role="dialog" aria-modal="true">
+            <h3>Delete the group {removeGroupTarget.name.trim() || 'without a name'}?</h3>
+            <p>
+              Its steps stay in the job where they are, no longer grouped.{' '}
+              {isNew ? 'It is left out of the job.' : 'It is deleted from the job right away.'}
+            </p>
+            <div className="dialog-actions">
+              <button className="outline" onClick={() => setConfirmRemoveGroup(null)}>Cancel</button>
+              <button className="primary danger-fill" onClick={() => removeGroup(removeGroupTarget.key)}>Delete group</button>
+            </div>
+          </div>
         </div>
       )}
 
