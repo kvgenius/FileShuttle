@@ -1012,6 +1012,27 @@ input.switch:disabled {
   padding-bottom: 80px;
 }
 
+/* The title, with the quiet autosave status beside it (Saving… / Saved / why it couldn't save). */
+.editor-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 16px;
+  margin-bottom: 16px;
+}
+
+.editor-head .page-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.autosave-status {
+  margin: 0;
+  font-size: 13px;
+  max-width: 100%;
+}
+
 .editor-section {
   margin-bottom: 16px;
 }

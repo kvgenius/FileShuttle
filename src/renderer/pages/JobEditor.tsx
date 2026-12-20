@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { MAX_DAILY_TIMES, validateJobInput } from '../../shared/schedule';
+import { MAX_DAILY_TIMES } from '../../shared/schedule';
 import { cleanFolderInput } from '../../shared/pathSafety';
 import { moveToPosition, stepPositionError } from '../../shared/stepPosition';
-import { CreateJobInput, CreateMappingInput, JobMappingInput, JobRecord, ScheduleType, StepPreview, WorkerInfo } from '../../shared/types';
+import { CreateMappingInput, JobRecord, ScheduleType, StepPreview, WorkerInfo } from '../../shared/types';
 import Icon from '../components/Icon';
 import MappingFields, {
   draftFromRecord,
@@ -15,9 +15,21 @@ import MappingFields, {
 import PathText from '../components/PathText';
 import PreviewDialog from '../components/PreviewDialog';
 import { Drawer, OverflowMenu, Segmented, Switch } from '../components/ui';
+import { AutoSaver, type AutosaveStatus, type SaveOutcome } from '../utils/autosave';
 import { ACTION_VERBS } from '../utils/format';
 import { errorMessage } from '../utils/errors';
 import { editorPlaces } from '../utils/pathLocation';
+import {
+  buildJobInput,
+  changeSignature,
+  emptySavedIds,
+  recordSavedIds,
+  stepLabel,
+  type BuiltJob,
+  type GroupDraft,
+  type JobFormState,
+  type SavedIds,
+} from './jobForm';
 
 const SCHEDULE_TYPES: ReadonlyArray<readonly [ScheduleType, string]> = [
   ['manual', 'Manually'],
@@ -26,17 +38,28 @@ const SCHEDULE_TYPES: ReadonlyArray<readonly [ScheduleType, string]> = [
   ['watch', 'When files arrive'],
 ];
 
-/** Everything the form edits, minus the React keys, to tell whether anything changed. */
-function snapshot(state: unknown, drafts: MappingDraft[]): string {
-  return JSON.stringify([state, drafts.map(({ key: _key, ...rest }) => rest)]);
+/** Inputs whose typing waits for a pause before it saves; every other change (a switch, a list, a button) saves now. */
+const TYPED_INPUTS = new Set(['text', 'number', 'time', 'search', 'url', 'email', 'tel', 'password', '']);
+
+function isTypedField(target: EventTarget | null): boolean {
+  if (target instanceof HTMLTextAreaElement) return true;
+  return target instanceof HTMLInputElement && TYPED_INPUTS.has(target.type);
 }
 
-/** A step group as the form edits it. `key` names it before it is saved (saved ones use `g<id>`). */
-interface GroupDraft {
-  key: string;
-  id?: number;
-  name: string;
-  enabled: boolean;
+function statusText(status: AutosaveStatus): { text: string; problem: boolean } {
+  switch (status.state) {
+    case 'pending':
+    case 'saving':
+      return { text: 'Saving…', problem: false };
+    case 'saved':
+      return { text: 'Saved', problem: false };
+    case 'invalid':
+      return { text: `Not saved: ${status.message}`, problem: true };
+    case 'error':
+      return { text: `Couldn't save: ${status.message} It tries again on your next change.`, problem: true };
+    default:
+      return { text: '', problem: false };
+  }
 }
 
 let nextGroupKey = 0;
@@ -78,14 +101,20 @@ function JobEditor() {
   const [workers, setWorkers] = useState<WorkerInfo[]>([]);
   const [allJobs, setAllJobs] = useState<JobRecord[]>([]);
   const [workerId, setWorkerId] = useState<string | null>(null);
-  const [savedWorkerId, setSavedWorkerId] = useState<string | null>(null);
   const [error, setError] = useState<{ text: string; key?: string } | null>(null);
   const [preview, setPreview] = useState<{ title: string; step: StepPreview } | null>(null);
   const [previewing, setPreviewing] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  // A new job: the one Create click. An existing job saves itself (see the autosave below).
+  const [creating, setCreating] = useState(false);
   const [baseline, setBaseline] = useState<string | null>(null);
+  const [status, setStatus] = useState<AutosaveStatus>({ state: 'idle' });
+  // The machine the job was on before a save moved it, to tell the person to check its folders there.
+  const [movedFrom, setMovedFrom] = useState<string | null>(null);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState<number | null>(null);
+  // Ids the server gave new steps and groups (see SavedIds), and the machine the job is saved on.
+  const savedIds = useRef<SavedIds>(emptySavedIds());
+  const savedWorker = useRef<string | null>(null);
 
   useEffect(() => {
     void window.fileshuttleAPI.workers.list().then(
@@ -108,7 +137,7 @@ function JobEditor() {
         setIntervalMinutes(String(record.scheduleIntervalMinutes ?? 30));
         setDailyTimes(record.scheduleDailyTimes.length ? record.scheduleDailyTimes : ['09:00']);
         setWorkerId(record.workerId);
-        setSavedWorkerId(record.workerId);
+        savedWorker.current = record.workerId;
         const loadedDrafts = record.steps.map(draftFromRecord);
         setDrafts(loadedDrafts);
         setGroups((record.groups ?? []).map((g) => ({ key: `g${g.id}`, id: g.id, name: g.name, enabled: g.enabled })));
@@ -123,7 +152,7 @@ function JobEditor() {
   }, [jobId]);
 
   const groupOf = (draftKey: string): GroupDraft | null => groups.find((g) => g.key === stepGroups[draftKey]) ?? null;
-  const formState = {
+  const formState: JobFormState = {
     name,
     enabled,
     catchUp,
@@ -131,15 +160,19 @@ function JobEditor() {
     intervalMinutes,
     dailyTimes,
     workerId,
+    drafts,
     groups,
-    stepGroups: drafts.map((d) => groupOf(d.key)?.key ?? null),
+    stepGroups,
   };
-  const current = snapshot(formState, drafts);
+  // The form as last rendered, for a save to read when it starts (never a stale copy queued with the change).
+  const latest = useRef(formState);
+  latest.current = formState;
+  const signature = changeSignature(formState);
   // Taken once the form holds what was loaded, so later edits can be told apart.
   useEffect(() => {
-    if (loaded && baseline === null) setBaseline(current);
-  }, [loaded, baseline, current]);
-  const dirty = baseline !== null && baseline !== current;
+    if (loaded && baseline === null) setBaseline(signature);
+  }, [loaded, baseline, signature]);
+  const dirty = baseline !== null && baseline !== signature;
 
   const selected = workers.find((w) => w.id === workerId) ?? null;
   const machineName = (wid: string | null) => workers.find((w) => w.id === wid)?.name ?? '';
@@ -196,18 +229,28 @@ function JobEditor() {
   const setStepGroup = (draftKey: string, groupKey: string | null) =>
     setStepGroups((map) => ({ ...map, [draftKey]: groupKey }));
 
-  const label = (index: number) => {
-    const n = drafts[index].name.trim();
-    return `Step ${index + 1}${n ? ` (${n})` : ''}`;
-  };
+  const label = (index: number) => stepLabel(drafts, index);
 
   /** Folder problems that could never work (a file, a malformed path). A folder that merely isn't there only warns. */
-  const hardFolderProblem = async (input: CreateMappingInput): Promise<string | null> => {
+  const hardFolderProblem = async (input: CreateMappingInput, machine: string | null): Promise<string | null> => {
     const checks: Array<[string, string, 'source' | 'destination']> = [['Source folder', input.sourcePath, 'source']];
     if (input.actionType !== 'delete') checks.push(['Destination folder', input.destPath, 'destination']);
     for (const [what, folder, role] of checks) {
-      const result = await window.fileshuttleAPI.dialogs.checkFolder(folder, role, workerId);
+      const result = await window.fileshuttleAPI.dialogs.checkFolder(folder, role, machine);
       if (result.status === 'invalid' || result.status === 'not_folder') return `${what}: ${result.message}`;
+    }
+    return null;
+  };
+
+  /** Checks every step's folders on the job's machine; the first that could never work, as a field error. */
+  const folderProblem = async (
+    built: Extract<BuiltJob, { input: unknown }>,
+    state: JobFormState
+  ): Promise<{ text: string; key: string } | null> => {
+    const mappings = built.input.mappings;
+    for (let i = 0; i < mappings.length; i += 1) {
+      const problem = await hardFolderProblem(mappings[i], state.workerId);
+      if (problem) return { text: `${stepLabel(state.drafts, i)}: ${problem}`, key: built.stepKeys[i] };
     }
     return null;
   };
@@ -217,75 +260,95 @@ function JobEditor() {
     setEditing(drafts[index].key);
   };
 
-  const buildInput = async (): Promise<CreateJobInput | null> => {
-    const intervalText = intervalMinutes.trim();
-    const mappings: JobMappingInput[] = [];
-    for (let i = 0; i < drafts.length; i += 1) {
-      const built = draftToInput(drafts[i], workerId);
-      if ('error' in built) {
-        stepError(i, built.error);
-        return null;
-      }
-      mappings.push({ ...built.input, id: drafts[i].id, groupKey: groupOf(drafts[i].key)?.key ?? null });
-    }
-    const groupNames = new Set<string>();
-    for (const group of groups) {
-      const groupName = group.name.trim();
-      if (!groupName) {
-        setError({ text: 'Every group needs a name.' });
-        return null;
-      }
-      if (groupNames.has(groupName.toLowerCase())) {
-        setError({ text: `There are two groups called "${groupName}". Give each group its own name.` });
-        return null;
-      }
-      groupNames.add(groupName.toLowerCase());
-    }
-    const input: CreateJobInput = {
-      workerId: workerId ?? undefined,
-      name: name.trim(),
-      enabled,
-      catchUp: scheduleType !== 'manual' && catchUp,
-      scheduleType,
-      // Text that isn't a whole number becomes NaN, which validation reports.
-      scheduleIntervalMinutes:
-        scheduleType === 'interval' ? (/^\d+$/.test(intervalText) ? parseInt(intervalText, 10) : NaN) : null,
-      scheduleDailyTimes: scheduleType === 'daily_at' ? dailyTimes.map((t) => t.trim()) : [],
-      mappings,
-      groups: groups.map((g) => ({ id: g.id, key: g.key, name: g.name.trim(), enabled: g.enabled })),
-    };
-    const problem = validateJobInput(input);
-    if (problem) {
-      setError({ text: problem });
-      return null;
-    }
-    for (let i = 0; i < mappings.length; i += 1) {
-      const folderProblem = await hardFolderProblem(mappings[i]);
-      if (folderProblem) {
-        stepError(i, folderProblem);
-        return null;
-      }
-    }
-    setError(null);
-    return input;
-  };
-
-  const save = async () => {
-    setSaving(true);
+  // A new job is saved once, with Create job: it needs a name and a complete first step before it can exist.
+  const create = async () => {
+    setCreating(true);
     try {
-      const input = await buildInput();
-      if (!input) return;
-      if (isNew) await window.fileshuttleAPI.jobs.create(input);
-      else await window.fileshuttleAPI.jobs.update(jobId!, input);
-      navigate('/');
+      const state = latest.current;
+      const built = buildJobInput(state);
+      const problem = 'error' in built ? { text: built.error, key: built.key } : await folderProblem(built, state);
+      if (problem || 'error' in built) {
+        setError(problem);
+        if (problem?.key) setEditing(problem.key);
+        return;
+      }
+      setError(null);
+      const newId = await window.fileshuttleAPI.jobs.create(built.input);
+      // From here on it saves itself, like any other job.
+      navigate(`/jobs/${newId}`, { replace: true });
     } catch (err) {
       setError({ text: errorMessage(err) });
     } finally {
-      setSaving(false);
+      setCreating(false);
     }
   };
 
-  const leave = () => (dirty ? setConfirmLeave(true) : navigate('/'));
+  // ---- Autosave (existing jobs) ----
+  // One save of the whole job through jobs:update, built from the form as it is when the save starts. Invalid
+  // values are shown and not saved; the form is never overwritten by the reply (only new ids are taken from it).
+  const autosave = async (): Promise<SaveOutcome> => {
+    const state = latest.current;
+    const built = buildJobInput(state, savedIds.current);
+    if ('error' in built) {
+      setError({ text: built.error, key: built.key });
+      return { ok: false, invalid: built.error };
+    }
+    const problem = await folderProblem(built, state);
+    if (problem) {
+      setError(problem);
+      return { ok: false, invalid: problem.text };
+    }
+    const record = await window.fileshuttleAPI.jobs.update(jobId!, built.input);
+    setError(null);
+    if (record) {
+      savedIds.current = recordSavedIds(savedIds.current, record, built.stepKeys, built.groupKeys);
+      if (savedWorker.current !== null && record.workerId !== savedWorker.current) setMovedFrom(savedWorker.current);
+      savedWorker.current = record.workerId;
+    }
+    return { ok: true };
+  };
+  const autosaveRef = useRef(autosave);
+  autosaveRef.current = autosave;
+  const saverRef = useRef<AutoSaver | null>(null);
+  if (!isNew && !saverRef.current) {
+    saverRef.current = new AutoSaver({ save: () => autosaveRef.current(), onStatus: setStatus, describeError: errorMessage });
+  }
+  // Leaving the page (or switching jobs) saves a change still waiting on the typing pause.
+  useEffect(() => () => void saverRef.current?.flush(), []);
+
+  // Set just before a change from a text field reaches state, so that change waits for a pause in typing.
+  const typing = useRef(false);
+  const lastSaved = useRef<string | null>(null);
+  useEffect(() => {
+    const saver = saverRef.current;
+    if (!saver || baseline === null) return;
+    if (lastSaved.current === null) lastSaved.current = baseline;
+    if (signature === lastSaved.current) return;
+    lastSaved.current = signature;
+    const mode = typing.current ? 'debounce' : 'now';
+    typing.current = false;
+    saver.change(mode);
+  }, [signature, baseline]);
+  const noteChange = (e: SyntheticEvent) => {
+    // The Move to... box edits nothing until it is submitted.
+    if (e.target instanceof Element && e.target.closest('.dialog')) return;
+    typing.current = isTypedField(e.target);
+  };
+  const flushOnBlur = (e: SyntheticEvent) => {
+    if (isTypedField(e.target)) void saverRef.current?.flush();
+  };
+
+  const leave = async () => {
+    const saver = saverRef.current;
+    if (!saver) {
+      if (dirty) setConfirmLeave(true);
+      else navigate('/');
+      return;
+    }
+    await saver.flush();
+    if (saver.hasUnsaved) setConfirmLeave(true);
+    else navigate('/');
+  };
 
   // Previews one step as it stands in the form -- no need to save first.
   const openPreview = async (index: number) => {
@@ -295,9 +358,9 @@ function JobEditor() {
       stepError(index, built.error);
       return;
     }
-    const folderProblem = await hardFolderProblem(built.input);
-    if (folderProblem) {
-      stepError(index, folderProblem);
+    const problem = await hardFolderProblem(built.input, workerId);
+    if (problem) {
+      stepError(index, problem);
       return;
     }
     setPreviewing(draft.key);
@@ -331,19 +394,33 @@ function JobEditor() {
     [allJobs, jobId, workerId, drafts, workers]
   );
   const placeOf = places.show ? places.placeOf : () => undefined;
-  const moving = !isNew && savedWorkerId !== null && workerId !== savedWorkerId;
   const title = isNew ? 'New job' : name.trim() || 'Edit job';
   const drawerError = error && error.key && error.key === editing ? error.text : null;
   const pageError = error && !(error.key && error.key === editing) ? error.text : null;
   const removeTarget = confirmRemove !== null ? drafts[confirmRemove] : null;
+  const saveStatus = statusText(status);
 
   return (
-    <div className="page editor">
-      <button type="button" className="text back-link" onClick={leave}>
+    <div className="page editor" onChangeCapture={noteChange} onBlurCapture={flushOnBlur}>
+      <button type="button" className="text back-link" onClick={() => void leave()}>
         <Icon name="back" size={16} />
         Jobs
       </button>
-      <h1 className="page-title">{title}</h1>
+      <div className="editor-head">
+        <h1 className="page-title">{title}</h1>
+        {!isNew && (
+          <p
+            className={`autosave-status${saveStatus.problem ? ' error-text' : ' muted'}`}
+            role={saveStatus.problem ? 'alert' : 'status'}
+            aria-live="polite"
+          >
+            {saveStatus.text || (pageError ? '' : 'Changes save automatically')}
+          </p>
+        )}
+      </div>
+      {!isNew && pageError && !saveStatus.problem && (
+        <p className="error-text" role="alert">{pageError}</p>
+      )}
 
       <section className="panel editor-section" aria-labelledby="basics-title">
         <h2 id="basics-title" className="section-title">Basics</h2>
@@ -372,12 +449,12 @@ function JobEditor() {
               <span className="field-hint" style={{ fontWeight: 400 }}>The computer that runs this job, and whose folders its steps use.</span>
             </label>
           )}
-          {moving && (
+          {movedFrom !== null && movedFrom !== workerId && (
             <div className="notice">
               <Icon name="machine" size={16} />
               <p>
-                Saving moves this job from {machineName(savedWorkerId)} to {machineName(workerId)}. Check that the folders
-                below exist on {machineName(workerId)}.
+                This job moved from {machineName(movedFrom)} to {machineName(workerId)}. Check that the folders below
+                exist on {machineName(workerId)}.
               </p>
             </div>
           )}
@@ -644,20 +721,24 @@ function JobEditor() {
         </button>
       </section>
 
-      <div className="editor-pad" />
-      <div className="save-bar">
-        <div className="save-bar-inner">
-          {pageError ? (
-            <p className="error-text" role="alert">{pageError}</p>
-          ) : (
-            <span className="spacer muted">{dirty ? 'Unsaved changes' : ''}</span>
-          )}
-          <button className="outline" onClick={leave}>Cancel</button>
-          <button className="primary" onClick={() => void save()} disabled={saving}>
-            {saving ? 'Saving…' : isNew ? 'Create job' : 'Save'}
-          </button>
-        </div>
-      </div>
+      {isNew && (
+        <>
+          <div className="editor-pad" />
+          <div className="save-bar">
+            <div className="save-bar-inner">
+              {pageError ? (
+                <p className="error-text" role="alert">{pageError}</p>
+              ) : (
+                <span className="spacer muted">After you create it, changes save automatically.</span>
+              )}
+              <button className="outline" onClick={() => void leave()}>Cancel</button>
+              <button className="primary" onClick={() => void create()} disabled={creating}>
+                {creating ? 'Creating…' : 'Create job'}
+              </button>
+            </div>
+          </div>
+        </>
+      )}
 
       {editingDraft && (
         <Drawer
@@ -706,7 +787,10 @@ function JobEditor() {
         <div className="dialog-overlay">
           <div className="dialog" role="dialog" aria-modal="true">
             <h3>Remove {label(confirmRemove)}?</h3>
-            <p>It is deleted when you save the job. Its past runs stay in History.</p>
+            <p>
+              {isNew ? 'It is left out of the job.' : 'It is deleted from the job right away.'} Its past runs stay in
+              History.
+            </p>
             <div className="dialog-actions">
               <button className="outline" onClick={() => setConfirmRemove(null)}>Cancel</button>
               <button className="primary danger-fill" onClick={() => remove(confirmRemove)}>Remove step</button>
@@ -740,7 +824,7 @@ function JobEditor() {
                 onChange={(e) => setMoveTarget({ ...moveTarget, text: e.target.value, error: null })}
               />
             </label>
-            <p className="muted">The other steps shift to make room. It takes effect when you save the job.</p>
+            <p className="muted">The other steps shift to make room.</p>
             {moveTarget.error && <p className="error-text" role="alert">{moveTarget.error}</p>}
             <div className="dialog-actions">
               <button type="button" className="outline" onClick={() => setMoveTarget(null)}>Cancel</button>
@@ -753,11 +837,19 @@ function JobEditor() {
       {confirmLeave && (
         <div className="dialog-overlay">
           <div className="dialog" role="dialog" aria-modal="true">
-            <h3>Discard your changes?</h3>
-            <p>You have changes to this job that haven&apos;t been saved.</p>
+            <h3>{isNew ? 'Discard your changes?' : 'Leave with changes not saved?'}</h3>
+            <p>
+              {isNew
+                ? 'This job hasn’t been created yet.'
+                : `Your last change couldn’t be saved: ${
+                    status.state === 'invalid' || status.state === 'error' ? status.message : 'it is still saving.'
+                  } Everything before it is saved.`}
+            </p>
             <div className="dialog-actions">
               <button className="outline" onClick={() => setConfirmLeave(false)}>Keep editing</button>
-              <button className="primary danger-fill" onClick={() => navigate('/')}>Discard</button>
+              <button className="primary danger-fill" onClick={() => navigate('/')}>
+                {isNew ? 'Discard' : 'Leave anyway'}
+              </button>
             </div>
           </div>
         </div>
