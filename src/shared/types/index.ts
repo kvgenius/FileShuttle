@@ -222,6 +222,55 @@ export interface RunSummary {
   errorMessage: string | null;
   undoneByRunId: number | null;
   triggeredByRunId: number | null;
+  /** Null for a run of the whole job; otherwise how the person picked just part of it (see RunScope). */
+  runScope: RunScope | null;
+}
+
+/**
+ * How a manual run of only part of a job was picked. Each step still gets its own history row (and so its own undo):
+ * 'step' = "Run this step", 'group' = "Run this group", 'stepper' = one step of a "Run step by step" session.
+ */
+export const RUN_SCOPES = ['step', 'group', 'stepper'] as const;
+export type RunScope = (typeof RUN_SCOPES)[number];
+
+export function runScopeLabel(scope: RunScope | null | undefined): string | null {
+  if (scope === 'step') return 'Only this step';
+  if (scope === 'group') return 'Only this group';
+  if (scope === 'stepper') return 'Step by step';
+  return null;
+}
+
+/**
+ * jobs:runSteps: run part of a job now. Give exactly one of `mappingIds` or `groupId`.
+ *
+ * A pick is explicit, so it runs even what a normal run would skip: a step named in `mappingIds` runs even when its
+ * own switch or its group is off, and a picked group runs even when the group is switched off. Inside a picked group,
+ * a step switched off itself is still skipped unless `includeSwitchedOff` is true.
+ */
+export interface RunStepsRequest {
+  /** These steps of the job, run in the job's order (not the order given). */
+  mappingIds?: number[];
+  /** Every step of this group of the job, in the job's order. */
+  groupId?: number;
+  /** With `groupId`: also run the group's steps that are switched off themselves. */
+  includeSwitchedOff?: boolean;
+  /** Recorded as a step of a "Run step by step" session (RunScope 'stepper') instead of a one-off pick. */
+  stepper?: boolean;
+}
+
+/** What one step of a partial run did. */
+export interface StepRunOutcome {
+  mappingId: number;
+  mappingName: string;
+  status: RunStatus;
+  /** Set when the step was refused before touching anything (e.g. a folder the machine does not allow). */
+  errorMessage: string | null;
+  counts: RunCounts;
+}
+
+/** The result of jobs:runSteps: the totals of every step that ran, and each step on its own. */
+export interface RunStepsResult extends RunResult {
+  steps: StepRunOutcome[];
 }
 
 /** One step of a job as the editor sends it. The schedule belongs to the job, not to its mappings. */

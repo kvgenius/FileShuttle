@@ -11,7 +11,9 @@ import {
   JobRecord,
   MappingConfig,
   MappingRecord,
+  RUN_SCOPES,
   RunResult,
+  RunScope,
   RunStats,
   RunSummary,
   StepGroup,
@@ -504,6 +506,7 @@ function rowToRunSummary(row: Record<string, unknown>): RunSummary {
     errorMessage: row.error_message ? String(row.error_message) : null,
     undoneByRunId: toInt(row.undone_by_run_id),
     triggeredByRunId: toInt(row.triggered_by_run_id),
+    runScope: RUN_SCOPES.includes(row.run_scope as RunScope) ? (row.run_scope as RunScope) : null,
   };
 }
 
@@ -551,6 +554,8 @@ export interface RecordRunParams {
    * Generated here for runs the hub itself makes (log purges).
    */
   runUid?: string;
+  /** Set when only part of the job was run on purpose (see RunScope). */
+  runScope?: RunScope | null;
 }
 
 /** The history id of the run with this uid, or null. */
@@ -570,8 +575,8 @@ function recordRunRows(db: Database, params: RecordRunParams): { runId: number; 
     `INSERT INTO run_history
       (mapping_id, mapping_name_snapshot, trigger_type, started_at, finished_at,
        files_moved, files_copied, files_deleted, files_skipped, files_errored, files_extracted, files_zipped,
-       status, error_message, triggered_by_run_id, job_id, job_name_snapshot, worker_id, run_uid)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       status, error_message, triggered_by_run_id, job_id, job_name_snapshot, worker_id, run_uid, run_scope)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       params.mappingId,
       params.mappingNameSnapshot,
@@ -592,6 +597,7 @@ function recordRunRows(db: Database, params: RecordRunParams): { runId: number; 
       params.jobNameSnapshot ?? null,
       params.workerId ?? getLocalWorkerId(db),
       runUid,
+      params.runScope ?? null,
     ]
   );
   const runId = lastInsertId(db);

@@ -26,6 +26,8 @@ import {
   HistoryListFilter,
   LogRetentionId,
   RunAllSummary,
+  RunStepsRequest,
+  RunStepsResult,
   UnzipLimitsSetting,
   UpdateJobInput,
   PairCodeInfo,
@@ -222,6 +224,12 @@ export function createHandlers(deps: HandlerDeps): HandlerMap {
     'jobs:getActive': () => deps.hub.getActiveRuns(),
 
     'jobs:run': async (id: number) => deps.hub.runJob(id, 'manual'),
+
+    // Part of a job now: `{ mappingIds }` (those steps, even if switched off) or `{ groupId, includeSwitchedOff? }`
+    // (that group's steps, even if the group is off), plus `stepper: true` for a step of "Run step by step".
+    // Each step gets its own history row marked with its RunScope. Refused while the job is already running.
+    'jobs:runSteps': async (id: number, request: RunStepsRequest): Promise<RunStepsResult> =>
+      deps.hub.runSteps(Number(id), request),
 
     'jobs:runAll': async (): Promise<RunAllSummary> => deps.hub.runAll(),
 

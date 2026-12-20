@@ -35,6 +35,7 @@ const NEW_CHANNELS = [
   'hubLink:sendDefinitions', 'hubLink:openHub',
   'jobs:clone', 'jobs:addMapping', 'jobs:updateMapping', 'jobs:removeMapping', 'jobs:reorderMappings',
   'jobs:addGroup', 'jobs:updateGroup', 'jobs:removeGroup', 'jobs:setGroupEnabled', 'jobs:setMappingGroup',
+  'jobs:runSteps',
   'workers:list', 'workers:createPairCode', 'workers:changeSettings', 'workers:listApprovals', 'workers:recentChanges', 'workers:beginPasskey', 'workers:answerApproval', 'workers:remove',
 ];
 

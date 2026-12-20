@@ -68,6 +68,8 @@ export function describeCommand(command: HubCommand): string {
   switch (command.type) {
     case 'runNow':
       return `run job ${command.jobId} now (${command.trigger})`;
+    case 'runSteps':
+      return `run step${command.mappingIds.length === 1 ? '' : 's'} ${command.mappingIds.join(', ')} of job ${command.jobId} now (${command.scope})`;
     case 'cancel':
       return `stop job ${command.jobId}`;
     case 'preview':
@@ -316,6 +318,8 @@ export class WorkerRuntime implements JobSource {
     switch (command.type) {
       case 'runNow':
         return this.executor.runJob(command.jobId, command.trigger);
+      case 'runSteps':
+        return this.executor.runSteps(command.jobId, command.mappingIds, command.scope);
       case 'cancel':
         return this.executor.cancelJob(command.jobId);
       case 'preview': {

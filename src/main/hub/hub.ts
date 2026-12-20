@@ -6,8 +6,12 @@ import {
   JobRecord,
   MappingConfig,
   RunAllSummary,
+  RUN_SCOPES,
   RunProgressEvent,
   RunResult,
+  RunScope,
+  RunStepsRequest,
+  RunStepsResult,
   StepPreview,
 } from '../../shared/types';
 import {
@@ -36,7 +40,7 @@ import {
 } from '../database/workers';
 import { JobAlreadyRunningError } from '../worker/runExecutor';
 import { parseSettingsChange, parseSettingsOutcome, parseSettingsView, type SettingsOutcome } from '../../shared/workerSettings';
-import { APPROVAL_PROTOCOL_VERSION, SETTINGS_PROTOCOL_VERSION } from '../../shared/workerProtocol';
+import { APPROVAL_PROTOCOL_VERSION, RUN_STEPS_PROTOCOL_VERSION, SETTINGS_PROTOCOL_VERSION } from '../../shared/workerProtocol';
 import { parseApprovalOp, parsePending, parseRegistrationOptions, type ApprovalResult, type PendingApproval, type RegistrationOptions } from '../../shared/approvals';
 
 /** The transport as the hub sees one worker: send to it, and be handed what it sends. */
@@ -324,6 +328,7 @@ export class Hub {
       jobNameSnapshot: message.jobNameSnapshot,
       workerId,
       runUid: message.runUid,
+      runScope: RUN_SCOPES.includes(message.runScope as RunScope) ? (message.runScope as RunScope) : null,
     });
     if (duplicate || !message.undoesRunUid) return;
     const undone = repo.getRunIdByUid(db, message.undoesRunUid);
@@ -411,6 +416,28 @@ export class Hub {
     return this.command<RunResult>(
       workerId,
       (requestId) => ({ type: 'runNow', requestId, jobId, trigger }),
+      { jobId, untimed: true }
+    );
+  }
+
+  /**
+   * Runs only part of a job now, on its machine (see RunStepsRequest for what is picked and which switches a pick
+   * overrides). Unlike "Run now" it is never queued for an offline machine: picking a step is something done while
+   * watching, so an offline machine is refused with a message instead. A job already running is refused too
+   * (JobAlreadyRunningError), as a second whole-job run is.
+   */
+  async runSteps(jobId: number, request: RunStepsRequest): Promise<RunStepsResult> {
+    const job = repo.getJob(this.db, jobId);
+    if (!job) throw new Error('That job no longer exists.');
+    const { mappingIds, scope } = pickSteps(job, request);
+    const link = this.links.get(job.workerId);
+    if (link?.introduced && link.protocolVersion < RUN_STEPS_PROTOCOL_VERSION) {
+      const name = getWorker(this.db, job.workerId)?.name ?? 'The machine';
+      throw new Error(`"${name}" is running an older File Shuttle that can only run the whole job. Update it first.`);
+    }
+    return this.command<RunStepsResult>(
+      job.workerId,
+      (requestId) => ({ type: 'runSteps', requestId, jobId, mappingIds, scope }),
       { jobId, untimed: true }
     );
   }
@@ -674,6 +701,32 @@ function readApprovalResult(value: unknown): ApprovalResult | null {
     }
   }
   return null;
+}
+
+/**
+ * Which of the job's steps a jobs:runSteps request picks, in job order, and how the run is marked in history.
+ * Throws a plain sentence when the request names nothing runnable.
+ */
+export function pickSteps(job: JobRecord, request: RunStepsRequest): { mappingIds: number[]; scope: RunScope } {
+  if (!request || typeof request !== 'object') throw new Error('Say which steps to run.');
+  const hasIds = Array.isArray(request.mappingIds);
+  const hasGroup = request.groupId != null;
+  if (hasIds === hasGroup) throw new Error('Pick either some steps or one group to run.');
+  if (hasIds) {
+    const wanted = new Set(request.mappingIds!.map(Number));
+    if (!wanted.size) throw new Error('Pick at least one step to run.');
+    const steps = job.steps.filter((step) => wanted.has(step.id));
+    if (steps.length !== wanted.size) throw new Error('A step you picked is no longer part of this job.');
+    return { mappingIds: steps.map((s) => s.id), scope: request.stepper ? 'stepper' : 'step' };
+  }
+  const groupId = Number(request.groupId);
+  const group = job.groups.find((g) => g.id === groupId);
+  if (!group) throw new Error('That group is no longer part of this job.');
+  const inGroup = job.steps.filter((step) => step.groupId === groupId);
+  if (!inGroup.length) throw new Error(`The group “${group.name}” has no steps.`);
+  const steps = request.includeSwitchedOff ? inGroup : inGroup.filter((step) => step.enabled);
+  if (!steps.length) throw new Error(`Every step of the group “${group.name}” is switched off.`);
+  return { mappingIds: steps.map((s) => s.id), scope: request.stepper ? 'stepper' : 'group' };
 }
 
 const TRIGGERS = ['manual', 'scheduled', 'undo', 'system'];
