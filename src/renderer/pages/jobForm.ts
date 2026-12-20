@@ -1,4 +1,5 @@
 import { validateJobInput } from '../../shared/schedule';
+import { groupOrder } from '../../shared/stepLayout';
 import { CreateJobInput, JobMappingInput, JobRecord, ScheduleType } from '../../shared/types';
 import { draftToInput, type MappingDraft } from '../components/MappingFields';
 
@@ -81,6 +82,10 @@ export function buildJobInput(state: JobFormState, ids: SavedIds = emptySavedIds
     }
     groupNames.add(groupName.toLowerCase());
   }
+  // In the order their cards show (see shared/stepLayout), which is the order their steps run in.
+  const orderedGroups = groupOrder(drafts, (d) => groupOf(state, d.key)?.key ?? null, groups.map((g) => g.key)).map(
+    (key) => groups.find((g) => g.key === key)!
+  );
   const intervalText = state.intervalMinutes.trim();
   const input: CreateJobInput = {
     workerId: workerId ?? undefined,
@@ -93,11 +98,16 @@ export function buildJobInput(state: JobFormState, ids: SavedIds = emptySavedIds
       state.scheduleType === 'interval' ? (/^\d+$/.test(intervalText) ? parseInt(intervalText, 10) : NaN) : null,
     scheduleDailyTimes: state.scheduleType === 'daily_at' ? state.dailyTimes.map((t) => t.trim()) : [],
     mappings,
-    groups: groups.map((g) => ({ id: g.id ?? ids.groups.get(g.key), key: g.key, name: g.name.trim(), enabled: g.enabled })),
+    groups: orderedGroups.map((g) => ({
+      id: g.id ?? ids.groups.get(g.key),
+      key: g.key,
+      name: g.name.trim(),
+      enabled: g.enabled,
+    })),
   };
   const problem = validateJobInput(input);
   if (problem) return { error: problem };
-  return { input, stepKeys: drafts.map((d) => d.key), groupKeys: groups.map((g) => g.key) };
+  return { input, stepKeys: drafts.map((d) => d.key), groupKeys: orderedGroups.map((g) => g.key) };
 }
 
 /**

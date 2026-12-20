@@ -43,6 +43,27 @@ describe('buildJobInput', () => {
     expect(built.stepKeys).toEqual([a.key, b.key]);
   });
 
+  it('saves the groups in the order their cards show: at their first step, empty groups last', () => {
+    const a = step('a');
+    const b = step('b');
+    const built = buildJobInput(
+      form({
+        drafts: [a, b],
+        groups: [
+          { key: 'empty', name: 'Empty', enabled: true },
+          { key: 'late', name: 'Late', enabled: true },
+          { key: 'early', name: 'Early', enabled: true },
+        ],
+        stepGroups: { [a.key]: 'early', [b.key]: 'late' },
+      })
+    );
+    expect('error' in built).toBe(false);
+    if ('error' in built) return;
+    expect(built.input.groups?.map((g) => g.key)).toEqual(['early', 'late', 'empty']);
+    // The keys line up with the payload, so recordSavedIds takes each new id for the right group.
+    expect(built.groupKeys).toEqual(['early', 'late', 'empty']);
+  });
+
   it('refuses invalid values (so they are not saved) and names the step at fault', () => {
     const blank = emptyDraft();
     const stepProblem = buildJobInput(form({ drafts: [step('ok'), blank] }));
