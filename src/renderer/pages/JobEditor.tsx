@@ -690,6 +690,15 @@ function JobEditor() {
         <div className="section-head">
           <h2 id="steps-title" className="section-title">Steps</h2>
           {drafts.length > 1 && <span className="muted">Run top to bottom</span>}
+          <button
+            type="button"
+            className="text"
+            onClick={addGroup}
+            title="Steps in a group are switched on and off together"
+          >
+            <Icon name="plus" size={14} />
+            Add group
+          </button>
           <StepByStepButton jobId={jobId} />
         </div>
 
