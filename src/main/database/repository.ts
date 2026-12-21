@@ -26,6 +26,7 @@ import { normalizeDailyTimes } from '../../shared/schedule';
 import { moveToPosition } from '../../shared/stepPosition';
 import { lastInsertId, queryAll, queryOne, run, toBool, toInt } from './dbHelpers';
 import { bumpScheduleVersion, getLocalWorkerId, ownerOf } from './workers';
+import { effectiveWorkerId, watchSpansMachinesProblem } from '../../shared/stepMachines';
 
 function rowToFilterRule(row: Record<string, unknown>): FilterRule {
   return {
@@ -95,10 +96,76 @@ export function toMappingConfig(record: MappingRecord): MappingConfig {
   };
 }
 
-/** Raises the schedule version of the worker that owns this mapping or job (no-op when it is gone). */
+/**
+ * Raises the schedule version of the worker that owns this mapping or job (no-op when it is gone), and of every
+ * machine that runs a step of the job (each of them holds a copy of the job, see Hub.sendSchedule).
+ */
 function bumpOwner(db: Database, table: 'mappings' | 'jobs', id: number): void {
   const workerId = ownerOf(db, table, id);
-  if (workerId) bumpScheduleVersion(db, workerId);
+  if (!workerId) return;
+  const jobId = table === 'jobs' ? id : getMapping(db, id)?.jobId;
+  bumpMachines(db, [workerId, ...(jobId == null ? [] : jobMachineIds(db, jobId))]);
+}
+
+/**
+ * The machines that run steps of this job: the job's own machine and the machine of every section that has a step in
+ * it. A change to the job must raise the schedule version of all of them (and, when the change moved a step from one
+ * machine to another, of the machines it had before too: take this before the change and bump both).
+ */
+export function jobMachineIds(db: Database, jobId: number): string[] {
+  const rows = queryAll(
+    db,
+    `SELECT DISTINCT COALESCE(g.worker_id, j.worker_id) AS worker_id
+       FROM mappings m
+       JOIN jobs j ON j.id = m.job_id
+       LEFT JOIN step_groups g ON g.id = m.group_id
+      WHERE m.job_id = ?`,
+    [jobId]
+  ).map((row) => String(row.worker_id));
+  const owner = ownerOf(db, 'jobs', jobId);
+  return [...new Set([...(owner ? [owner] : []), ...rows])];
+}
+
+function bumpMachines(db: Database, workerIds: readonly string[]): void {
+  for (const workerId of new Set(workerIds)) bumpScheduleVersion(db, workerId);
+}
+
+/** How many sections (step groups) are set to run on this machine. */
+export function countSectionsOn(db: Database, workerId: string): number {
+  return Number(queryOne(db, 'SELECT COUNT(*) AS n FROM step_groups WHERE worker_id = ?', [workerId])?.n ?? 0);
+}
+
+/** The machine a saved step runs on (its section's, else its job's); null when the step does not exist. */
+export function effectiveWorkerOfMapping(db: Database, mappingId: number): string | null {
+  const row = queryOne(
+    db,
+    `SELECT COALESCE(g.worker_id, m.worker_id) AS worker_id
+       FROM mappings m LEFT JOIN step_groups g ON g.id = m.group_id
+      WHERE m.id = ?`,
+    [mappingId]
+  );
+  return row?.worker_id ? String(row.worker_id) : null;
+}
+
+/**
+ * Whether this machine may report on this job (a step's progress or finished run): it owns the job, or it runs a step
+ * of the job in a section that is set to it. A machine can never report on a job it has nothing to do with.
+ */
+export function workerMayReportOnJob(db: Database, workerId: string, jobId: number): boolean {
+  if (ownerOf(db, 'jobs', jobId) === workerId) return true;
+  return !!queryOne(db, 'SELECT 1 AS x FROM step_groups WHERE job_id = ? AND worker_id = ? LIMIT 1', [jobId, workerId]);
+}
+
+/** Same for a step: its job's machine or the machine of its section. */
+export function workerMayReportOnMapping(db: Database, workerId: string, mappingId: number): boolean {
+  return effectiveWorkerOfMapping(db, mappingId) === workerId || ownerOf(db, 'mappings', mappingId) === workerId;
+}
+
+/** Refuses a save that would leave a job that starts when files arrive with steps on another machine. */
+function assertWatchStaysOnOneMachine(db: Database, jobId: number): void {
+  const job = getJob(db, jobId);
+  const problem = job ? watchSpansMachinesProblem(job) : null;
+  if (problem) throw new Error(problem);
 }
 
 /** A machine a job may be put on: it exists and has not been removed. */
@@ -233,7 +300,8 @@ export function addMapping(db: Database, jobId: number, input: CreateMappingInpu
     const id = insertMappingRow(db, jobId, owner, ids.length, input, groupId);
     ids.splice(at, 0, id);
     ids.forEach((mid, index) => run(db, 'UPDATE mappings SET sort_order = ? WHERE id = ?', [index, mid]));
-    bumpScheduleVersion(db, owner);
+    assertWatchStaysOnOneMachine(db, jobId);
+    bumpMachines(db, jobMachineIds(db, jobId));
     return id;
   });
 }
@@ -243,12 +311,14 @@ export function updateMapping(db: Database, mappingId: number, input: UpdateMapp
   transaction(db, () => {
     const mapping = requireMapping(db, mappingId);
     assertSameMachine(input, mapping.workerId);
+    const before = jobMachineIds(db, mapping.jobId);
     updateMappingRow(db, mappingId, input);
     // Left out, the step keeps its group (an older client sends no groupId).
     if (input.groupId !== undefined) {
       setMappingGroupRow(db, mappingId, input.groupId === null ? null : requireJobGroup(db, mapping.jobId, input.groupId).id);
     }
-    bumpScheduleVersion(db, mapping.workerId);
+    assertWatchStaysOnOneMachine(db, mapping.jobId);
+    bumpMachines(db, [...before, ...jobMachineIds(db, mapping.jobId)]);
   });
 }
 
@@ -259,9 +329,10 @@ export function removeMapping(db: Database, mappingId: number): void {
     if (jobMappingIds(db, mapping.jobId).length <= 1) {
       throw new Error('A job needs at least one mapping. Delete the job instead.');
     }
+    const before = jobMachineIds(db, mapping.jobId);
     deleteMappingRow(db, mappingId);
     renumber(db, mapping.jobId);
-    bumpScheduleVersion(db, mapping.workerId);
+    bumpMachines(db, before);
   });
 }
 
@@ -275,7 +346,7 @@ export function reorderMappings(db: Database, jobId: number, mappingIds: number[
       wanted.length === current.length && new Set(wanted).size === wanted.length && wanted.every((id) => current.includes(id));
     if (!same) throw new Error("The new order must list each of the job's mappings exactly once.");
     wanted.forEach((id, index) => run(db, 'UPDATE mappings SET sort_order = ? WHERE id = ?', [index, id]));
-    bumpScheduleVersion(db, owner);
+    bumpMachines(db, [owner, ...jobMachineIds(db, jobId)]);
   });
 }
 
@@ -291,6 +362,7 @@ function rowToGroup(row: Record<string, unknown>): StepGroup {
     name: String(row.name),
     enabled: toBool(row.enabled),
     sortOrder: Number(row.sort_order),
+    workerId: row.worker_id ? String(row.worker_id) : null,
   };
 }
 
@@ -328,14 +400,36 @@ function cleanGroupName(name: unknown, others: string[]): string {
   return trimmed;
 }
 
-function insertGroupRow(db: Database, jobId: number, name: string, enabled: boolean, sortOrder: number): number {
-  run(db, 'INSERT INTO step_groups (job_id, name, enabled, sort_order) VALUES (?, ?, ?, ?)', [
+function insertGroupRow(
+  db: Database,
+  jobId: number,
+  name: string,
+  enabled: boolean,
+  sortOrder: number,
+  workerId: string | null = null
+): number {
+  run(db, 'INSERT INTO step_groups (job_id, name, enabled, sort_order, worker_id) VALUES (?, ?, ?, ?, ?)', [
     jobId,
     name,
     enabled ? 1 : 0,
     sortOrder,
+    workerId,
   ]);
   return lastInsertId(db);
+}
+
+/**
+ * The machine a section is asked to run on, checked: null or '' = the same machine as the job; otherwise it must be a
+ * machine that exists and has not been removed. Undefined stays undefined (the caller keeps the saved one).
+ */
+function cleanGroupMachine(db: Database, value: unknown, sectionName: string): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || value === '') return null;
+  if (typeof value !== 'string') throw new Error(`Section "${sectionName}": that is not a machine.`);
+  const row = queryOne(db, 'SELECT removed_at FROM workers WHERE id = ?', [value]);
+  if (!row) throw new Error(`Section "${sectionName}": that machine does not exist.`);
+  if (row.removed_at) throw new Error(`Section "${sectionName}": that machine has been removed.`);
+  return value;
 }
 
 /** Takes a group away; its steps stay in the job, ungrouped. */
@@ -350,8 +444,9 @@ export function addGroup(db: Database, jobId: number, input: StepGroupInput): nu
     const owner = jobOwner(db, jobId);
     const groups = listJobGroups(db, jobId);
     const name = cleanGroupName(input?.name, groups.map((g) => g.name));
-    const id = insertGroupRow(db, jobId, name, input?.enabled !== false, groups.length);
-    bumpScheduleVersion(db, owner);
+    const workerId = cleanGroupMachine(db, input?.workerId, name) ?? null;
+    const id = insertGroupRow(db, jobId, name, input?.enabled !== false, groups.length, workerId);
+    bumpMachines(db, [owner, ...jobMachineIds(db, jobId)]);
     return id;
   });
 }
@@ -363,12 +458,16 @@ export function updateGroup(db: Database, groupId: number, input: Partial<StepGr
     const others = listJobGroups(db, group.jobId).filter((g) => g.id !== group.id).map((g) => g.name);
     const name = input?.name === undefined ? group.name : cleanGroupName(input.name, others);
     const enabled = typeof input?.enabled === 'boolean' ? input.enabled : group.enabled;
+    // Left out (an older client): the saved machine is kept.
+    const workerId = cleanGroupMachine(db, input?.workerId, name);
+    const before = jobMachineIds(db, group.jobId);
     run(
       db,
-      "UPDATE step_groups SET name = ?, enabled = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?",
-      [name, enabled ? 1 : 0, group.id]
+      "UPDATE step_groups SET name = ?, enabled = ?, worker_id = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?",
+      [name, enabled ? 1 : 0, workerId === undefined ? group.workerId : workerId, group.id]
     );
-    bumpOwner(db, 'jobs', group.jobId);
+    assertWatchStaysOnOneMachine(db, group.jobId);
+    bumpMachines(db, [...before, ...jobMachineIds(db, group.jobId)]);
     return requireGroup(db, group.id);
   });
 }
@@ -382,9 +481,10 @@ export function setGroupEnabled(db: Database, groupId: number, enabled: boolean)
 export function removeGroup(db: Database, groupId: number): void {
   transaction(db, () => {
     const group = requireGroup(db, groupId);
+    const before = jobMachineIds(db, group.jobId);
     deleteGroupRow(db, group.id);
     listJobGroups(db, group.jobId).forEach((g, index) => run(db, 'UPDATE step_groups SET sort_order = ? WHERE id = ?', [index, g.id]));
-    bumpOwner(db, 'jobs', group.jobId);
+    bumpMachines(db, [...before, ...jobMachineIds(db, group.jobId)]);
   });
 }
 
@@ -392,8 +492,10 @@ export function removeGroup(db: Database, groupId: number): void {
 export function setMappingGroup(db: Database, mappingId: number, groupId: number | null): void {
   transaction(db, () => {
     const mapping = requireMapping(db, mappingId);
+    const before = jobMachineIds(db, mapping.jobId);
     setMappingGroupRow(db, mapping.id, groupId == null ? null : requireJobGroup(db, mapping.jobId, groupId).id);
-    bumpScheduleVersion(db, mapping.workerId);
+    assertWatchStaysOnOneMachine(db, mapping.jobId);
+    bumpMachines(db, [...before, ...jobMachineIds(db, mapping.jobId)]);
   });
 }
 
@@ -426,17 +528,20 @@ function syncJobGroups(db: Database, jobId: number, wanted: JobGroupInput[] | un
   }
   wanted.forEach((entry, index) => {
     let id: number;
+    // A machine left out of an entry keeps the saved one (an older client does not know sections have machines).
+    const machine = cleanGroupMachine(db, entry.workerId, names[index]);
     if (entry.id != null) {
       id = entry.id;
+      const saved = current.find((g) => g.id === id)?.workerId ?? null;
       run(
         db,
-        `UPDATE step_groups SET name = ?, enabled = ?, sort_order = ?,
+        `UPDATE step_groups SET name = ?, enabled = ?, sort_order = ?, worker_id = ?,
            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`,
-        [names[index], entry.enabled !== false ? 1 : 0, index, id]
+        [names[index], entry.enabled !== false ? 1 : 0, index, machine === undefined ? saved : machine, id]
       );
       keys.set(String(id), id);
     } else {
-      id = insertGroupRow(db, jobId, names[index], entry.enabled !== false, index);
+      id = insertGroupRow(db, jobId, names[index], entry.enabled !== false, index, machine ?? null);
     }
     if (typeof entry.key === 'string' && entry.key) {
       if (keys.has(entry.key) && keys.get(entry.key) !== id) throw new Error(`Two sections use the key "${entry.key}".`);
@@ -803,7 +908,8 @@ export function createJob(db: Database, input: CreateJobInput, workerId?: string
       assertSameMachine(mapping, owner);
       insertMappingRow(db, jobId, owner, index, mapping, groupForEntry(db, jobId, mapping, groupKeys) ?? null);
     });
-    bumpScheduleVersion(db, owner);
+    assertWatchStaysOnOneMachine(db, jobId);
+    bumpMachines(db, [owner, ...jobMachineIds(db, jobId)]);
     return jobId;
   });
 }
@@ -815,6 +921,7 @@ export function createJob(db: Database, input: CreateJobInput, workerId?: string
 export function updateJob(db: Database, jobId: number, input: UpdateJobInput): void {
   transaction(db, () => {
     const before = jobOwner(db, jobId);
+    const machinesBefore = jobMachineIds(db, jobId);
     const owner = input.workerId ?? before;
     if (owner !== before) {
       assertUsableWorker(db, owner);
@@ -842,7 +949,8 @@ export function updateJob(db: Database, jobId: number, input: UpdateJobInput): v
     );
     const groupKeys = syncJobGroups(db, jobId, input.groups);
     if (input.mappings !== undefined) syncJobMappings(db, jobId, owner, input.mappings, groupKeys);
-    bumpScheduleVersion(db, owner);
+    assertWatchStaysOnOneMachine(db, jobId);
+    bumpMachines(db, [owner, ...machinesBefore, ...jobMachineIds(db, jobId)]);
   });
 }
 
@@ -863,7 +971,7 @@ export function cloneJob(db: Database, jobId: number, name?: string | null): num
       scheduleIntervalMinutes: job.scheduleIntervalMinutes,
       scheduleDailyTimes: job.scheduleDailyTimes,
       // The copy gets groups of its own, named and switched as the original's, with the same steps in them.
-      groups: job.groups.map((group) => ({ key: `g${group.id}`, name: group.name, enabled: group.enabled })),
+      groups: job.groups.map((group) => ({ key: `g${group.id}`, name: group.name, enabled: group.enabled, workerId: group.workerId })),
       mappings: job.steps.map((step) => ({
         groupKey: step.groupId == null ? null : `g${step.groupId}`,
         name: step.name,
@@ -925,6 +1033,28 @@ export function listJobs(db: Database, enabledOnly = false, workerId?: string): 
   const where = [enabledOnly ? 'enabled = 1' : null, workerId ? 'worker_id = ?' : null].filter(Boolean);
   const sql = `SELECT * FROM jobs${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY name COLLATE NOCASE`;
   return queryAll(db, sql, workerId ? [workerId] : []).map((row) => rowToJob(db, row));
+}
+
+/**
+ * Jobs owned by another machine that have steps in sections set to this machine, each holding only the steps that run
+ * on this machine. This machine is sent them (never to schedule) so it can run those steps when the hub asks.
+ */
+export function listJobsWithSectionsOn(db: Database, workerId: string): JobRecord[] {
+  const ids = queryAll(
+    db,
+    `SELECT DISTINCT g.job_id AS job_id FROM step_groups g JOIN jobs j ON j.id = g.job_id
+      WHERE g.worker_id = ? AND j.worker_id != ?
+        AND EXISTS (SELECT 1 FROM mappings m WHERE m.group_id = g.id)
+      ORDER BY g.job_id`,
+    [workerId, workerId]
+  ).map((row) => Number(row.job_id));
+  const jobs: JobRecord[] = [];
+  for (const id of ids) {
+    const job = getJob(db, id);
+    if (!job) continue;
+    jobs.push({ ...job, steps: job.steps.filter((step) => effectiveWorkerId(job, step) === workerId) });
+  }
+  return jobs;
 }
 
 export function getJobStats(db: Database, jobId: number): RunStats {

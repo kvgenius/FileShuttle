@@ -34,6 +34,8 @@ import {
   StepGroup,
   StepGroupInput,
   UpdateMappingInput,
+  JobGroupInput,
+  JobMappingInput,
   JobRecord,
   validateUnzipLimits,
   WorkerInfo,
@@ -75,6 +77,50 @@ function jobWorker(db: Database, jobId: number): string {
   return owner;
 }
 
+/** The machine of a section of this job (by id), else the job's. */
+function machineOfGroup(db: Database, jobId: number, groupId: number | null | undefined, jobMachine: string): string {
+  if (groupId == null) return jobMachine;
+  const group = repo.listJobGroups(db, jobId).find((g) => g.id === Number(groupId));
+  return group?.workerId || jobMachine;
+}
+
+/**
+ * The machine each step of a job save will run on, in order: its section's machine (a section of this save, named by
+ * key or id, or a saved one), else the job's. A step that names no section keeps its saved one. This is what every
+ * step's folders are checked against when a job is saved.
+ */
+function machinesForSave(
+  db: Database,
+  jobId: number | null,
+  jobMachine: string,
+  groups: JobGroupInput[] | undefined,
+  mappings: readonly Pick<JobMappingInput, 'id' | 'groupId' | 'groupKey'>[]
+): string[] {
+  const saved = jobId == null ? [] : repo.listJobGroups(db, jobId);
+  const byRef = new Map<string, string | null>();
+  if (groups === undefined) {
+    for (const group of saved) byRef.set(String(group.id), group.workerId);
+  } else if (Array.isArray(groups)) {
+    for (const entry of groups) {
+      if (!entry || typeof entry !== 'object') continue;
+      const before = entry.id != null ? (saved.find((g) => g.id === entry.id)?.workerId ?? null) : null;
+      const machine = entry.workerId === undefined ? before : entry.workerId || null;
+      if (entry.id != null) byRef.set(String(entry.id), machine);
+      if (typeof entry.key === 'string' && entry.key) byRef.set(entry.key, machine);
+    }
+  }
+  return mappings.map((mapping) => {
+    if (mapping.groupKey !== undefined) {
+      return mapping.groupKey ? (byRef.get(String(mapping.groupKey)) ?? jobMachine) || jobMachine : jobMachine;
+    }
+    if (mapping.groupId !== undefined) {
+      return mapping.groupId == null ? jobMachine : (byRef.get(String(mapping.groupId)) ?? jobMachine) || jobMachine;
+    }
+    const savedGroup = mapping.id != null ? repo.getMapping(db, mapping.id)?.groupId : null;
+    return savedGroup == null ? jobMachine : (byRef.get(String(savedGroup)) ?? jobMachine) || jobMachine;
+  });
+}
+
 /**
  * Every handler that works the same from the desktop window (IPC) and from the phone (HTTP).
  * Channel names and return shapes are the ones the renderer has always used.
@@ -93,7 +139,8 @@ export function createHandlers(deps: HandlerDeps): HandlerMap {
     'mappings:preview': async (id: number) => {
       const mapping = repo.getMapping(db(), id);
       if (!mapping) throw new Error(`No mapping with id ${id}`);
-      return deps.hub.previewMapping(repo.toMappingConfig(mapping), mapping.workerId);
+      // Looked at on the machine the step runs on (its section's, else its job's).
+      return deps.hub.previewMapping(repo.toMappingConfig(mapping), repo.effectiveWorkerOfMapping(db(), mapping.id) ?? mapping.workerId);
     },
 
     // Previews the editor's current, possibly unsaved, form values.
@@ -112,7 +159,8 @@ export function createHandlers(deps: HandlerDeps): HandlerMap {
     'jobs:create': (input: CreateJobInput) => {
       assertValidJob({ ...input, mappings: input?.mappings ?? [] });
       const workerId = input.workerId || getLocalWorkerId(db());
-      assertMappingFoldersAllowed(db(), workerId, input.mappings);
+      const machines = machinesForSave(db(), null, workerId, input.groups, input.mappings);
+      assertMappingFoldersAllowed(db(), workerId, input.mappings, (i) => machines[i]);
       const id = repo.createJob(db(), { ...input, workerId });
       changed();
       return id;
@@ -123,8 +171,10 @@ export function createHandlers(deps: HandlerDeps): HandlerMap {
       assertValidJob(input);
       const before = jobWorker(db(), id);
       const workerId = input.workerId || before;
-      const mappings = input.mappings ?? (workerId !== before ? repo.listJobMappings(db(), id) : []);
-      assertMappingFoldersAllowed(db(), workerId, mappings);
+      // Steps not sent are checked too when the job moves or a section's machine may have changed.
+      const mappings = input.mappings ?? (workerId !== before || input.groups !== undefined ? repo.listJobMappings(db(), id) : []);
+      const machines = machinesForSave(db(), Number(id), workerId, input.groups, mappings);
+      assertMappingFoldersAllowed(db(), workerId, mappings, (i) => machines[i]);
       repo.updateJob(db(), id, { ...input, workerId });
       changed();
       return repo.getJob(db(), id);
@@ -133,7 +183,7 @@ export function createHandlers(deps: HandlerDeps): HandlerMap {
     'jobs:clone': (id: number, name?: string | null) => {
       const job = repo.getJob(db(), Number(id));
       if (!job) throw new Error('That job no longer exists.');
-      assertMappingFoldersAllowed(db(), job.workerId, job.steps);
+      assertMappingFoldersAllowed(db(), job.workerId, job.steps, (i) => repo.effectiveWorkerOfMapping(db(), job.steps[i].id) ?? job.workerId);
       const newId = repo.cloneJob(db(), job.id, typeof name === 'string' ? name : null);
       changed();
       return newId;
@@ -142,7 +192,9 @@ export function createHandlers(deps: HandlerDeps): HandlerMap {
     // One mapping of a job at a time. `position` is from 0; without it the mapping goes last.
     'jobs:addMapping': (jobId: number, input: CreateMappingInput, position?: number | null) => {
       assertValidMapping(input);
-      assertMappingFoldersAllowed(db(), jobWorker(db(), jobId), [input]);
+      const jobMachine = jobWorker(db(), jobId);
+      // A step put in a section is checked against that section's machine.
+      assertMappingFoldersAllowed(db(), machineOfGroup(db(), Number(jobId), input.groupId, jobMachine), [input]);
       const id = repo.addMapping(db(), Number(jobId), input, typeof position === 'number' ? position : null);
       changed();
       return id;
@@ -152,7 +204,13 @@ export function createHandlers(deps: HandlerDeps): HandlerMap {
       assertValidMapping(input);
       const owner = ownerOf(db(), 'mappings', Number(mappingId));
       if (!owner) throw new Error('That mapping no longer exists.');
-      assertMappingFoldersAllowed(db(), owner, [input]);
+      // On the machine the step will run on: its new section's, its current one, else the job's.
+      const current = repo.getMapping(db(), Number(mappingId));
+      const machine =
+        input.groupId !== undefined
+          ? machineOfGroup(db(), current!.jobId, input.groupId, owner)
+          : (repo.effectiveWorkerOfMapping(db(), Number(mappingId)) ?? owner);
+      assertMappingFoldersAllowed(db(), machine, [input]);
       repo.updateMapping(db(), Number(mappingId), input);
       changed();
     },
@@ -183,6 +241,13 @@ export function createHandlers(deps: HandlerDeps): HandlerMap {
 
     // Renames and/or switches a group; a field left out stays. Returns the group as saved.
     'jobs:updateGroup': (groupId: number, input: Partial<StepGroupInput>): StepGroup => {
+      // A section moved to another machine: its steps' folders must be allowed there.
+      const before = repo.getGroup(db(), Number(groupId));
+      if (before && input?.workerId !== undefined) {
+        const jobMachine = jobWorker(db(), before.jobId);
+        const steps = repo.listJobMappings(db(), before.jobId).filter((step) => step.groupId === before.id);
+        assertMappingFoldersAllowed(db(), input.workerId || jobMachine, steps);
+      }
       const group = repo.updateGroup(db(), Number(groupId), input ?? {});
       changed();
       return group;
@@ -201,6 +266,8 @@ export function createHandlers(deps: HandlerDeps): HandlerMap {
 
     // null (or nothing) takes the step out of its group.
     'jobs:setMappingGroup': (mappingId: number, groupId?: number | null) => {
+      const step = repo.getMapping(db(), Number(mappingId));
+      if (step) assertMappingFoldersAllowed(db(), machineOfGroup(db(), step.jobId, groupId, jobWorker(db(), step.jobId)), [step]);
       repo.setMappingGroup(db(), Number(mappingId), groupId == null ? null : Number(groupId));
       changed();
     },
@@ -325,6 +392,12 @@ export function createHandlers(deps: HandlerDeps): HandlerMap {
       if (!worker || worker.removedAt) throw new Error('That machine is not in the list.');
       if (worker.kind !== 'remote') throw new Error('This computer’s own worker cannot be removed.');
       const load = workerLoad(db(), workerId);
+      const sections = repo.countSectionsOn(db(), workerId);
+      if (sections > 0) {
+        throw new Error(
+          `"${worker.name}" is still set as the machine of ${sections} section${sections === 1 ? '' : 's'} of a job. Set those sections back to "Same as the job" (or another machine), then remove the machine.`
+        );
+      }
       if (load.mappings > 0 || load.jobs > 0) {
         throw new Error(
           `"${worker.name}" still has ${load.mappings} mapping${load.mappings === 1 ? '' : 's'} and ${load.jobs} job${load.jobs === 1 ? '' : 's'}. Delete them first, then remove the machine.`

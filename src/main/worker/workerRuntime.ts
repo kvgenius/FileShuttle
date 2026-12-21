@@ -1,4 +1,5 @@
 import type { JobRecord, RunResult } from '../../shared/types';
+import { spansMachines } from '../../shared/stepMachines';
 import {
   HEARTBEAT_INTERVAL_MS,
   HubCommand,
@@ -14,7 +15,7 @@ import { SchedulerService } from '../scheduler/scheduler';
 import { WatcherService } from '../scheduler/watcher';
 import type { RunSettings } from '../settings/appSettings';
 import type { JobSource } from './jobSource';
-import { JobAlreadyRunningError, RunExecutor } from './runExecutor';
+import { aggregateResults, JobAlreadyRunningError, RunExecutor } from './runExecutor';
 import type { AllowedFolders } from './allowedFolders';
 import { jobFinishedAckId } from '../../shared/workerProtocol';
 import type { Outbox } from './outbox';
@@ -69,7 +70,7 @@ export function describeCommand(command: HubCommand): string {
     case 'runNow':
       return `run job ${command.jobId} now (${command.trigger})`;
     case 'runSteps':
-      return `run step${command.mappingIds.length === 1 ? '' : 's'} ${command.mappingIds.join(', ')} of job ${command.jobId} now (${command.scope})`;
+      return `run step${command.mappingIds.length === 1 ? '' : 's'} ${command.mappingIds.join(', ')} of job ${command.jobId} now (${command.scope ?? 'part of a whole run'})`;
     case 'cancel':
       return `stop job ${command.jobId}`;
     case 'preview':
@@ -111,11 +112,13 @@ export class WorkerRuntime implements JobSource {
   private heartbeatTimer: NodeJS.Timeout | null = null;
   /** The settings version the hub was last told about (-1 = not yet on this connection). */
   private reportedSettingsVersion = -1;
+  private handedToHub = new WeakSet<object>();
 
   constructor(private opts: WorkerRuntimeOptions) {
     this.executor = new RunExecutor({
       workerId: opts.workerId,
-      getJob: (jobId) => this.schedule.jobs.find((job) => job.id === jobId) ?? null,
+      getJob: (jobId) =>
+        this.schedule.jobs.find((job) => job.id === jobId) ?? this.schedule.segmentJobs?.find((job) => job.id === jobId) ?? null,
       readRunSettings: opts.readRunSettings,
       guard: opts.allowedFolders,
       pause: opts.pause,
@@ -125,7 +128,10 @@ export class WorkerRuntime implements JobSource {
         this.report(message);
       },
     });
-    this.scheduler = new SchedulerService(this, (jobId, result) => opts.onBackgroundRunFinished?.('scheduled', jobId, result));
+    // A run handed to the hub (a job with sections on other machines) is not finished here: no "finished" notice for it.
+    this.scheduler = new SchedulerService(this, (jobId, result) => {
+      if (!this.handedToHub.has(result)) opts.onBackgroundRunFinished?.('scheduled', jobId, result);
+    });
     this.watcher = new WatcherService(this, (jobId, result) =>
       opts.onBackgroundRunFinished?.('watched folder', jobId, result)
     );
@@ -145,6 +151,15 @@ export class WorkerRuntime implements JobSource {
   }
 
   runJob(jobId: number, trigger: 'manual' | 'scheduled'): Promise<RunResult> {
+    // A job with sections on other machines is run by the hub, part by part: ask it to (and report nothing here; the hub
+    // reports the run like any other). The hub tells this machine when the run ended (see jobRan).
+    const job = this.schedule.jobs.find((candidate) => candidate.id === jobId);
+    if (job && spansMachines(job)) {
+      this.send({ type: 'runRequest', workerId: this.opts.workerId, jobId, trigger });
+      const handedOff = aggregateResults([]);
+      this.handedToHub.add(handedOff);
+      return Promise.resolve(handedOff);
+    }
     return this.executor.runJob(jobId, trigger);
   }
 
@@ -262,6 +277,10 @@ export class WorkerRuntime implements JobSource {
       this.opts.outbox?.remove(message.id);
       return;
     }
+    if (message.type === 'jobRan') {
+      this.markLastRun(message.jobId, message.startedAt);
+      return;
+    }
     void this.handleCommand(message);
   }
 
@@ -319,7 +338,10 @@ export class WorkerRuntime implements JobSource {
       case 'runNow':
         return this.executor.runJob(command.jobId, command.trigger);
       case 'runSteps':
-        return this.executor.runSteps(command.jobId, command.mappingIds, command.scope);
+        return this.executor.runSteps(command.jobId, command.mappingIds, command.scope, {
+          trigger: command.trigger,
+          triggeredByRunUid: command.triggeredByRunUid,
+        });
       case 'cancel':
         return this.executor.cancelJob(command.jobId);
       case 'preview': {

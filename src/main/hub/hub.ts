@@ -12,6 +12,7 @@ import {
   RunScope,
   RunStepsRequest,
   RunStepsResult,
+  SegmentOutcome,
   StepPreview,
 } from '../../shared/types';
 import {
@@ -24,11 +25,13 @@ import {
 } from '../../shared/workerProtocol';
 import * as repo from '../database/repository';
 import { runnableSteps, withGroupSwitchesApplied } from '../../shared/stepGroups';
+import { spansMachines, splitIntoSegments } from '../../shared/stepMachines';
 import {
   getLocalWorkerId,
   getQueuedRun,
   getScheduleVersion,
   getWorker,
+  getWorkerSettings,
   listQueuedRuns,
   ownerOf,
   queueRun,
@@ -38,9 +41,14 @@ import {
   setScheduleAcked,
   touchWorker,
 } from '../database/workers';
-import { JobAlreadyRunningError } from '../worker/runExecutor';
+import { aggregateResults, JobAlreadyRunningError } from '../worker/runExecutor';
 import { parseSettingsChange, parseSettingsOutcome, parseSettingsView, type SettingsOutcome } from '../../shared/workerSettings';
-import { APPROVAL_PROTOCOL_VERSION, RUN_STEPS_PROTOCOL_VERSION, SETTINGS_PROTOCOL_VERSION } from '../../shared/workerProtocol';
+import {
+  APPROVAL_PROTOCOL_VERSION,
+  RUN_STEPS_PROTOCOL_VERSION,
+  SEGMENTS_PROTOCOL_VERSION,
+  SETTINGS_PROTOCOL_VERSION,
+} from '../../shared/workerProtocol';
 import { parseApprovalOp, parsePending, parseRegistrationOptions, type ApprovalResult, type PendingApproval, type RegistrationOptions } from '../../shared/approvals';
 
 /** The transport as the hub sees one worker: send to it, and be handed what it sends. */
@@ -71,6 +79,26 @@ interface WorkerLink {
   protocolVersion: number;
 }
 
+/** A run of a job across machines (or on a machine other than the job's) while the hub is walking its parts. */
+interface CrossRun {
+  jobName: string;
+  /** Set by a cancel: the part now running is stopped and no later part starts. */
+  cancelled: boolean;
+  /** The machine running a part right now. */
+  currentWorkerId: string | null;
+  /** Steps before the part now running, and all steps of the run: progress is shown across the whole run. */
+  offset: number;
+  total: number;
+}
+
+/** A run the hub refused before starting anything (a machine is offline, too old or paused). */
+export class RunRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RunRefusedError';
+  }
+}
+
 interface Pending {
   workerId: string;
   resolve: (value: unknown) => void;
@@ -90,6 +118,8 @@ export class Hub {
   private links = new Map<string, WorkerLink>();
   private pending = new Map<string, Pending>();
   private activeRuns = new Map<number, { event: RunProgressEvent; workerId: string }>();
+  /** Jobs the hub is running part by part. This is the job's one run lock while a run moves between machines. */
+  private crossRuns = new Map<number, CrossRun>();
   private progressListener: ((event: RunProgressEvent) => void) | null = null;
 
   constructor(private opts: HubOptions) {}
@@ -231,13 +261,18 @@ export class Hub {
     const db = this.db;
     const version = getScheduleVersion(db, workerId);
     link.lastSentVersion = version;
+    const understandsSections = link.protocolVersion >= SEGMENTS_PROTOCOL_VERSION;
+    // A worker that does not know sections have machines would run every step of such a job itself, so it is never sent one.
+    const owned = repo.listJobs(db, false, workerId).filter((job) => understandsSections || !spansMachines(job));
+    const ownedIds = new Set(owned.map((job) => job.id));
     link.endpoint.send({
       type: 'schedule',
       version,
       schedule: {
-        mappings: repo.listMappings(db, false, workerId),
+        mappings: repo.listMappings(db, false, workerId).filter((mapping) => ownedIds.has(mapping.jobId)),
         // Each step's switch already says whether it runs, so a worker from before step groups skips a switched-off group.
-        jobs: repo.listJobs(db, false, workerId).map(withGroupSwitchesApplied),
+        jobs: owned.map(withGroupSwitchesApplied),
+        ...(understandsSections ? { segmentJobs: repo.listJobsWithSectionsOn(db, workerId).map(withGroupSwitchesApplied) } : {}),
       },
     });
   }
@@ -268,13 +303,33 @@ export class Hub {
         touchWorker(this.db, workerId, now);
         return;
       case 'progress': {
-        // A worker can only report on its own jobs.
-        if (ownerOf(this.db, 'jobs', message.event.jobId) !== workerId) return;
-        if (message.event.phase === 'finished') this.activeRuns.delete(message.event.jobId);
-        else this.activeRuns.set(message.event.jobId, { event: message.event, workerId });
-        this.progressListener?.(message.event);
+        // A worker can only report on its own jobs, or on a job it runs a section of.
+        if (!repo.workerMayReportOnJob(this.db, workerId, message.event.jobId)) return;
+        let event = message.event;
+        const cross = this.crossRuns.get(event.jobId);
+        if (cross) {
+          // Each part ends with a "finished" of its own: the card stays until the whole run ends (see runAcrossMachines).
+          if (event.phase === 'finished') return;
+          event = {
+            ...event,
+            jobName: event.jobName || cross.jobName,
+            stepIndex: event.stepIndex > 0 ? event.stepIndex + cross.offset : 0,
+            stepCount: cross.total,
+          };
+        }
+        if (event.phase === 'finished') this.activeRuns.delete(event.jobId);
+        else this.activeRuns.set(event.jobId, { event, workerId });
+        this.progressListener?.(event);
         return;
       }
+      case 'runRequest':
+        // A job that spans machines cannot be run by its own machine alone: its scheduler asks the hub to run it in parts.
+        if (ownerOf(this.db, 'jobs', message.jobId) !== workerId || link.protocolVersion < SEGMENTS_PROTOCOL_VERSION) return;
+        this.runJob(message.jobId, 'scheduled').catch((err) => {
+          if (err instanceof JobAlreadyRunningError) return;
+          console.warn(`[worker ${workerId}] the scheduled run of job ${message.jobId} did not run: ${err instanceof Error ? err.message : err}`);
+        });
+        return;
       case 'runFinished':
         this.storeRun(workerId, message);
         // Acknowledged whether it was new, a duplicate or unusable: the worker may forget it either way.
@@ -314,8 +369,8 @@ export class Hub {
     // A mapping or job deleted while the step ran keeps its history row, with no link (as the
     // old code did through ON DELETE SET NULL). One that belongs to another machine is not linked either.
     const mappingId =
-      message.mappingId != null && ownerOf(db, 'mappings', message.mappingId) === workerId ? message.mappingId : null;
-    const jobId = message.jobId != null && ownerOf(db, 'jobs', message.jobId) === workerId ? message.jobId : null;
+      message.mappingId != null && repo.workerMayReportOnMapping(db, workerId, message.mappingId) ? message.mappingId : null;
+    const jobId = message.jobId != null && repo.workerMayReportOnJob(db, workerId, message.jobId) ? message.jobId : null;
     const { runId, duplicate } = repo.recordRunOnce(db, {
       mappingId,
       mappingNameSnapshot: message.mappingNameSnapshot,
@@ -409,6 +464,9 @@ export class Hub {
     } catch (err) {
       return Promise.reject(err);
     }
+    // A job with a section on another machine is run by the hub, part by part. All other jobs are run as always.
+    const job = repo.getJob(this.db, jobId);
+    if (job && spansMachines(job)) return this.runAcrossMachines(job, runnableSteps(job), { trigger, scope: null });
     if (trigger === 'manual' && !this.isOnline(workerId)) {
       const worker = getWorker(this.db, workerId);
       if (worker?.kind === 'remote' && !worker.removedAt) return Promise.resolve(this.queueOffline(jobId, workerId, worker.name));
@@ -430,6 +488,12 @@ export class Hub {
     const job = repo.getJob(this.db, jobId);
     if (!job) throw new Error('That job no longer exists.');
     const { mappingIds, scope } = pickSteps(job, request);
+    // A step or section runs on ITS machine: a job with a section on another machine goes through the part-by-part run,
+    // where each picked step is sent to the machine it belongs on (one part when they all share one).
+    if (spansMachines(job)) {
+      const picked = new Set(mappingIds);
+      return this.runAcrossMachines(job, job.steps.filter((step) => picked.has(step.id)), { trigger: 'manual', scope });
+    }
     const link = this.links.get(job.workerId);
     if (link?.introduced && link.protocolVersion < RUN_STEPS_PROTOCOL_VERSION) {
       const name = getWorker(this.db, job.workerId)?.name ?? 'The machine';
@@ -440,6 +504,151 @@ export class Hub {
       (requestId) => ({ type: 'runSteps', requestId, jobId, mappingIds, scope }),
       { jobId, untimed: true }
     );
+  }
+
+  /**
+   * Runs steps of a job that are on more than one machine (or on a machine other than the job's): cut into contiguous
+   * parts of one machine (splitIntoSegments), sent one after another, each only when the one before has ended well.
+   *
+   * - Nothing starts unless every machine needed is online, speaks protocol 6 and is not paused (RunRefusedError).
+   * - One run lock for the whole job (crossRuns), held across the parts.
+   * - Each part is a `runSteps` command to the machine, which checks its own allowed folders per step. The parts'
+   *   history rows are chained (triggeredByRunUid), so the run reads as one in the history, like a normal job run.
+   * - The run stops after the first part that has an error (a step with file errors, a step refused, a part that ended
+   *   early) or that could not be finished (the machine went away, a cancel). Later parts never start. The result says
+   *   which parts ran (`segments`) and why it stopped (`stoppedBecause`).
+   * - A whole-job run that ends without a stop counts as the job's last run, as on one machine.
+   */
+  private async runAcrossMachines(
+    job: JobRecord,
+    steps: JobRecord['steps'],
+    options: { trigger: 'manual' | 'scheduled'; scope: RunScope | null }
+  ): Promise<RunStepsResult> {
+    const db = this.db;
+    if (this.crossRuns.has(job.id)) throw new JobAlreadyRunningError(job.id);
+    const segments = splitIntoSegments(job, steps);
+    const nameOf = (workerId: string) => getWorker(db, workerId)?.name ?? 'The machine';
+    for (const segment of segments) {
+      const name = nameOf(segment.workerId);
+      const link = this.links.get(segment.workerId);
+      if (!link?.introduced || !this.isOnline(segment.workerId)) {
+        throw new RunRefusedError(`The machine "${name}" is offline, so "${job.name}" was not run. Nothing was started.`);
+      }
+      if (link.protocolVersion < SEGMENTS_PROTOCOL_VERSION) {
+        throw new RunRefusedError(
+          `"${name}" is running an older File Shuttle that cannot run a section for a job on another machine. Update it first. Nothing was started.`
+        );
+      }
+      if (getWorkerSettings(db, segment.workerId)?.settings.pause.paused) {
+        throw new RunRefusedError(`The machine "${name}" is paused, so "${job.name}" was not run. Nothing was started.`);
+      }
+    }
+    const cross: CrossRun = { jobName: job.name, cancelled: false, currentWorkerId: null, offset: 0, total: steps.length };
+    this.crossRuns.set(job.id, cross);
+    const startedAt = new Date().toISOString();
+    const outcomes: SegmentOutcome[] = segments.map((segment) => ({
+      workerId: segment.workerId,
+      workerName: nameOf(segment.workerId),
+      stepCount: segment.steps.length,
+      stepsRun: 0,
+      state: 'notRun',
+      message: null,
+    }));
+    const parts: RunStepsResult[] = [];
+    let stoppedBecause: string | null = null;
+    let cancelled = false;
+    let triggeredByRunUid: string | null = null;
+    try {
+      let offset = 0;
+      for (const [index, segment] of segments.entries()) {
+        const outcome = outcomes[index];
+        if (cross.cancelled) {
+          stoppedBecause = 'The run was cancelled.';
+          cancelled = true;
+          break;
+        }
+        cross.currentWorkerId = segment.workerId;
+        cross.offset = offset;
+        const mappingIds = segment.steps.map((step) => step.id);
+        const chain = triggeredByRunUid;
+        let part: RunStepsResult;
+        try {
+          part = await this.command<RunStepsResult>(
+            segment.workerId,
+            (requestId) => ({
+              type: 'runSteps',
+              requestId,
+              jobId: job.id,
+              mappingIds,
+              scope: options.scope,
+              trigger: options.trigger,
+              triggeredByRunUid: chain,
+            }),
+            { jobId: job.id, untimed: true }
+          );
+        } catch (err) {
+          // Nothing has run yet: the caller is told as for any run that did not start.
+          if (!parts.length) throw err;
+          const why = err instanceof Error ? err.message : String(err);
+          outcome.state = 'stopped';
+          outcome.message = why;
+          stoppedBecause = `Part ${index + 1} on "${outcome.workerName}" could not be run: ${why}`;
+          break;
+        }
+        parts.push(part);
+        outcome.stepsRun = part.steps.length;
+        const lastRunUid = part.steps.length ? part.steps[part.steps.length - 1].runUid : undefined;
+        if (lastRunUid) triggeredByRunUid = lastRunUid;
+        offset += segment.steps.length;
+        if (part.cancelled || cross.cancelled) {
+          outcome.state = 'stopped';
+          outcome.message = 'Cancelled.';
+          stoppedBecause = 'The run was cancelled.';
+          cancelled = true;
+          break;
+        }
+        const bad = part.steps.find((step) => step.errorMessage || step.status === 'error' || step.status === 'partial');
+        if (bad || part.steps.length < segment.steps.length) {
+          outcome.state = 'failed';
+          outcome.message = bad
+            ? bad.errorMessage ?? `Step "${bad.mappingName}" had errors.`
+            : 'It ended before its last step.';
+          stoppedBecause = `Part ${index + 1} on "${outcome.workerName}" had a problem (${outcome.message}) so the rest was not run.`;
+          break;
+        }
+        outcome.state = 'ok';
+      }
+    } finally {
+      this.crossRuns.delete(job.id);
+      this.activeRuns.delete(job.id);
+      this.progressListener?.({
+        jobId: job.id,
+        jobName: job.name,
+        phase: 'finished',
+        stepIndex: 0,
+        stepCount: 0,
+        stepName: '',
+        scanned: 0,
+        processed: 0,
+        total: null,
+      });
+    }
+    const aggregated = aggregateResults(parts);
+    // Only a whole-job run that went all the way counts as the job's last run (see jobFinished on one machine).
+    if (options.scope === null && !stoppedBecause && parts.some((part) => part.steps.length)) {
+      repo.setJobLastRun(db, job.id, startedAt);
+      const owner = this.links.get(job.workerId);
+      if (owner?.introduced && owner.protocolVersion >= SEGMENTS_PROTOCOL_VERSION) {
+        owner.endpoint.send({ type: 'jobRan', jobId: job.id, startedAt });
+      }
+    }
+    return {
+      ...aggregated,
+      ...(cancelled ? { cancelled: true } : {}),
+      steps: parts.flatMap((part) => part.steps),
+      segments: outcomes,
+      stoppedBecause,
+    };
   }
 
   private queueOffline(jobId: number, workerId: string, machineName: string): RunResult {
@@ -497,6 +706,11 @@ export class Hub {
         if (!result.queuedFor) ran.push({ job, result });
       } catch (err) {
         if (err instanceof JobAlreadyRunningError) continue;
+        // A job that needs a machine that is offline is left out of "run all"; the rest still run.
+        if (err instanceof RunRefusedError) {
+          console.warn(`"${job.name}" was not run: ${err.message}`);
+          continue;
+        }
         throw err;
       }
     }
@@ -520,6 +734,17 @@ export class Hub {
   cancelJob(jobId: number): Promise<boolean> {
     const owner = ownerOf(this.db, 'jobs', jobId);
     if (!owner) return Promise.resolve(false);
+    // A run that is moving between machines: stop the part that is running and start no later one.
+    const cross = this.crossRuns.get(jobId);
+    if (cross) {
+      cross.cancelled = true;
+      const current = cross.currentWorkerId;
+      if (!current) return Promise.resolve(true);
+      return this.command<boolean>(current, (requestId) => ({ type: 'cancel', requestId, jobId })).then(
+        () => true,
+        () => true
+      );
+    }
     // A run still waiting for an offline machine is simply forgotten.
     const waiting = getQueuedRun(this.db, jobId);
     if (waiting && !this.activeRuns.has(jobId)) {
@@ -548,12 +773,18 @@ export class Hub {
   async previewJob(jobId: number): Promise<JobPreview> {
     const job = repo.getJob(this.db, jobId);
     if (!job) throw new Error(`No job with id ${jobId}`);
-    const configs = runnableSteps(job).map(repo.toMappingConfig);
-    const steps = await this.command<StepPreview[]>(job.workerId, (requestId) => ({
-      type: 'preview',
-      requestId,
-      configs,
-    }));
+    // Each step is looked at on the machine it runs on (its section's, else the job's), in job order.
+    const steps: StepPreview[] = [];
+    for (const segment of splitIntoSegments(job, runnableSteps(job))) {
+      const configs = segment.steps.map(repo.toMappingConfig);
+      steps.push(
+        ...(await this.command<StepPreview[]>(segment.workerId, (requestId) => ({
+          type: 'preview',
+          requestId,
+          configs,
+        })))
+      );
+    }
     return { jobId: job.id, jobName: job.name, steps };
   }
 
@@ -711,7 +942,7 @@ export function pickSteps(job: JobRecord, request: RunStepsRequest): { mappingId
   if (!request || typeof request !== 'object') throw new Error('Say which steps to run.');
   const hasIds = Array.isArray(request.mappingIds);
   const hasGroup = request.groupId != null;
-  if (hasIds === hasGroup) throw new Error('Pick either some steps or one group to run.');
+  if (hasIds === hasGroup) throw new Error('Pick either some steps or one section to run.');
   if (hasIds) {
     const wanted = new Set(request.mappingIds!.map(Number));
     if (!wanted.size) throw new Error('Pick at least one step to run.');
@@ -721,11 +952,11 @@ export function pickSteps(job: JobRecord, request: RunStepsRequest): { mappingId
   }
   const groupId = Number(request.groupId);
   const group = job.groups.find((g) => g.id === groupId);
-  if (!group) throw new Error('That group is no longer part of this job.');
+  if (!group) throw new Error('That section is no longer part of this job.');
   const inGroup = job.steps.filter((step) => step.groupId === groupId);
-  if (!inGroup.length) throw new Error(`The group “${group.name}” has no steps.`);
+  if (!inGroup.length) throw new Error(`The section “${group.name}” has no steps.`);
   const steps = request.includeSwitchedOff ? inGroup : inGroup.filter((step) => step.enabled);
-  if (!steps.length) throw new Error(`Every step of the group “${group.name}” is switched off.`);
+  if (!steps.length) throw new Error(`Every step of the section “${group.name}” is switched off.`);
   return { mappingIds: steps.map((s) => s.id), scope: request.stepper ? 'stepper' : 'group' };
 }
 

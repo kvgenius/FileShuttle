@@ -12,6 +12,7 @@ import type {
 } from '../../shared/types';
 import type { UndoCommand, WorkerToHub } from '../../shared/workerProtocol';
 import { runnableSteps } from '../../shared/stepGroups';
+import { effectiveWorkerId, spansMachines } from '../../shared/stepMachines';
 import { toMappingConfig } from '../database/repository';
 import type { RunSettings } from '../settings/appSettings';
 import { RunProgress, runMapping } from '../engine/mover';
@@ -37,7 +38,7 @@ export interface FolderGuard {
 /** What the executor needs from the worker around it. It touches no database. */
 export interface ExecutorDeps {
   workerId: string;
-  /** The job as the worker's schedule copy knows it. */
+  /** The job as the worker's schedule copy knows it (a job of another machine too, when it has a section set to this one). */
   getJob: (jobId: number) => JobRecord | null;
   /** The only settings a run reads. */
   readRunSettings: () => RunSettings;
@@ -129,10 +130,26 @@ export class RunExecutor {
     }
   }
 
+  /**
+   * Refuses, before anything is touched, a step that belongs to another machine. The hub already sends each step only
+   * to its own machine; this is the worker's own check that it never runs one that is not its.
+   */
+  private assertStepsRunHere(job: JobRecord, steps: readonly MappingRecord[]): void {
+    const foreign = steps.find((step) => effectiveWorkerId(job, step) !== this.deps.workerId);
+    if (foreign) {
+      throw new Error(`Step "${foreign.name}" runs on another machine, so this machine did not run it. Nothing was run.`);
+    }
+  }
+
   async runJob(jobId: number, triggerType: 'manual' | 'scheduled'): Promise<RunResult> {
     return this.withJobLock(
       jobId,
       async (job, signal) => {
+        // A job with sections on other machines is run by the hub in parts, never by one machine alone.
+        if (spansMachines(job)) {
+          throw new Error('This job has sections on other machines, so only the hub can run it. Nothing was run.');
+        }
+        this.assertStepsRunHere(job, runnableSteps(job));
         const startedAt = new Date().toISOString();
         const results = (await this.runJobSteps(job, runnableSteps(job), triggerType, null, signal)).map((s) => s.result);
         // The hub remembers when it last ran in full, so a missed schedule can be caught up
@@ -151,7 +168,12 @@ export class RunExecutor {
    * picked them. Each step is reported (and so stored, and undoable) on its own, marked with `scope`. Manual only.
    * It is not a full run, so it does not count as the job's last run (no catch-up is skipped because of it).
    */
-  async runSteps(jobId: number, mappingIds: readonly number[], scope: RunScope): Promise<RunStepsResult> {
+  async runSteps(
+    jobId: number,
+    mappingIds: readonly number[],
+    scope: RunScope | null,
+    options: { trigger?: 'manual' | 'scheduled'; triggeredByRunUid?: string | null } = {}
+  ): Promise<RunStepsResult> {
     const empty = (): RunStepsResult => ({ ...aggregateResults([]), steps: [] });
     return this.withJobLock(
       jobId,
@@ -160,7 +182,8 @@ export class RunExecutor {
         const steps = job.steps.filter((step) => wanted.has(step.id));
         if (steps.length !== wanted.size) throw new Error('A step you picked is no longer part of this job.');
         if (!steps.length) throw new Error('Pick at least one step to run.');
-        const ran = await this.runJobSteps(job, steps, 'manual', scope, signal);
+        this.assertStepsRunHere(job, steps);
+        const ran = await this.runJobSteps(job, steps, options.trigger ?? 'manual', scope, signal, options.triggeredByRunUid ?? null);
         const aggregated: RunStepsResult = {
           ...aggregateResults(ran.map((s) => s.result)),
           steps: ran.map((s) => s.outcome),
@@ -176,16 +199,18 @@ export class RunExecutor {
     steps: MappingRecord[],
     triggerType: 'manual' | 'scheduled',
     runScope: RunScope | null,
-    signal: AbortSignal
+    signal: AbortSignal,
+    followsRunUid: string | null = null
   ): Promise<{ result: RunResult; outcome: StepRunOutcome }[]> {
     const { workerId } = this.deps;
     const results: { result: RunResult; outcome: StepRunOutcome }[] = [];
-    let triggeredByRunUid: string | null = null;
+    // A part of a run that began on another machine continues that run's chain in the history.
+    let triggeredByRunUid: string | null = followsRunUid;
     // Only a partial run says so; a whole-job report keeps the shape it always had.
     const scopeField = runScope ? { runScope } : {};
-    const outcomeOf = (mapping: MappingRecord, result: RunResult, status: RunStatus, errorMessage: string | null) => ({
+    const outcomeOf = (mapping: MappingRecord, runUid: string, result: RunResult, status: RunStatus, errorMessage: string | null) => ({
       result,
-      outcome: { mappingId: mapping.id, mappingName: mapping.name, status, errorMessage, counts: countsOf(result) },
+      outcome: { runUid, mappingId: mapping.id, mappingName: mapping.name, status, errorMessage, counts: countsOf(result) },
     });
 
     for (const [index, mapping] of steps.entries()) {
@@ -236,7 +261,7 @@ export class RunExecutor {
           result: nothing,
           ...scopeField,
         });
-        results.push(outcomeOf(mapping, nothing, 'error', refused));
+        results.push(outcomeOf(mapping, runUid, nothing, 'error', refused));
         break;
       }
       const result = await runMapping(mappingConfig, {
@@ -265,7 +290,7 @@ export class RunExecutor {
         result,
         ...scopeField,
       });
-      results.push(outcomeOf(mapping, result, status, null));
+      results.push(outcomeOf(mapping, runUid, result, status, null));
       triggeredByRunUid = runUid;
     }
 

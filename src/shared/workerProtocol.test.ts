@@ -4,6 +4,8 @@ import {
   HUB_TO_WORKER_TYPES,
   PROTOCOL_VERSION,
   ProtocolMessage,
+  RUN_STEPS_PROTOCOL_VERSION,
+  SEGMENTS_PROTOCOL_VERSION,
   WORKER_OFFLINE_AFTER_MS,
   WORKER_TO_HUB_TYPES,
 } from './workerProtocol';
@@ -96,6 +98,8 @@ const examples: Record<ProtocolMessage['type'], ProtocolMessage> = {
   ack: { type: 'ack', id: 'u1' },
   runNow: { type: 'runNow', requestId: 'r1', jobId: 2, trigger: 'manual' },
   runSteps: { type: 'runSteps', requestId: 'r9', jobId: 2, mappingIds: [1], scope: 'step' },
+  jobRan: { type: 'jobRan', jobId: 2, startedAt: result.startedAt },
+  runRequest: { type: 'runRequest', workerId: 'w1', jobId: 2, trigger: 'scheduled' },
   cancel: { type: 'cancel', requestId: 'r2', jobId: 2 },
   preview: {
     type: 'preview',
@@ -128,7 +132,7 @@ const examples: Record<ProtocolMessage['type'], ProtocolMessage> = {
 
 describe('worker protocol', () => {
   it('has a version and heartbeat constants', () => {
-    expect(PROTOCOL_VERSION).toBe(5);
+    expect(PROTOCOL_VERSION).toBe(6);
     expect(HEARTBEAT_INTERVAL_MS).toBe(30_000);
     expect(WORKER_OFFLINE_AFTER_MS).toBe(90_000);
   });
@@ -155,5 +159,31 @@ describe('worker protocol', () => {
       expect((examples[type] as { requestId: string }).requestId).toMatch(/^r\d$/);
     }
     expect((examples.commandResult as { requestId: string }).requestId).toBe('r1');
+  });
+});
+
+describe('protocol 6: sections on other machines', () => {
+  it('has its own version, above the one that added running part of a job', () => {
+    expect(SEGMENTS_PROTOCOL_VERSION).toBe(6);
+    expect(SEGMENTS_PROTOCOL_VERSION).toBeGreaterThan(RUN_STEPS_PROTOCOL_VERSION);
+    expect(PROTOCOL_VERSION).toBeGreaterThanOrEqual(SEGMENTS_PROTOCOL_VERSION);
+  });
+
+  it('survives a JSON round trip: segment jobs in the schedule, and a part of a whole run', () => {
+    const schedule: ProtocolMessage = {
+      type: 'schedule',
+      version: 5,
+      schedule: { mappings: [], jobs: [], segmentJobs: [{ ...job, workerId: 'other' }] },
+    };
+    const part: ProtocolMessage = {
+      type: 'runSteps',
+      requestId: 'r1',
+      jobId: 2,
+      mappingIds: [1],
+      scope: null,
+      trigger: 'scheduled',
+      triggeredByRunUid: 'u0',
+    };
+    for (const message of [schedule, part]) expect(JSON.parse(JSON.stringify(message))).toEqual(message);
   });
 });
