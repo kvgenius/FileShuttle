@@ -2679,3 +2679,12 @@ textarea {
     flex-basis: 140px;
   }
 }
+
+/* A step group card folded to its header. */
+.step-group-card.is-collapsed {
+  gap: 0;
+}
+
+.step-group-fold {
+  flex: none;
+}
