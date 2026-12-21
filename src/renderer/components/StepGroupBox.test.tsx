@@ -27,4 +27,30 @@ describe('StepGroupBox', () => {
     expect(switched).toContain('is-off');
     expect(switched).not.toContain('badge');
   });
+
+  it('has a fold button, open by default, and can start folded with only the header drawn', () => {
+    const open = renderToStaticMarkup(
+      <StepGroupBox as="div" label="Group G" title="G" enabled count={2} footer={<i>footer</i>}>
+        <ol />
+      </StepGroupBox>
+    );
+    expect(open).toContain('aria-expanded="true"');
+    expect(open).toContain('step-group-body');
+    expect(open).toContain('footer');
+    const folded = renderToStaticMarkup(
+      <StepGroupBox as="div" label="Group G" title="G" enabled count={2} defaultCollapsed footer={<i>footer</i>}>
+        <ol />
+      </StepGroupBox>
+    );
+    expect(folded).toContain('aria-expanded="false"');
+    expect(folded).toContain('is-collapsed');
+    expect(folded).toContain('2 steps');
+    expect(folded).not.toContain('step-group-body');
+    expect(folded).not.toContain('footer');
+  });
+
+  it('leaves out the fold button when not collapsible', () => {
+    const html = renderToStaticMarkup(<StepGroupBox as="div" label="Group G" title="G" enabled collapsible={false} />);
+    expect(html).not.toContain('step-group-fold');
+  });
 });
