@@ -15,18 +15,18 @@ import PathText from './PathText';
 import PreviewDialog from './PreviewDialog';
 
 /**
- * Running only part of a job, by hand: one step, one group, or the whole job step by step.
+ * Running only part of a job, by hand: one step, one section, or the whole job step by step.
  *
  * Everything here works on the job as saved (it is loaded fresh from the hub), so what is shown is exactly what runs.
- * A pick is explicit: a step that is switched off, or in a switched-off group, still runs when picked, after a
+ * A pick is explicit: a step that is switched off, or in a switched-off section, still runs when picked, after a
  * confirmation that says it is off (see RunStepsRequest). The buttons are self-contained so they can sit in any step
- * row, group header or card.
+ * row, section header or card.
  */
 
 /** Why a normal run would skip this step, or null when it runs. */
 function skipReason(job: JobRecord, step: MappingRecord): string | null {
   if (stepRuns(job, step)) return null;
-  return step.enabled ? 'Its group is switched off.' : 'This step is switched off.';
+  return step.enabled ? 'Its section is switched off.' : 'This step is switched off.';
 }
 
 function useSavedJob(jobId: number): { job: JobRecord | null; error: string | null; reload: () => void } {
@@ -114,14 +114,14 @@ export function RunPartDialog({
       return { title: `Run step ${index + 1}: ${step.name}`, steps: [step], offSteps: [], why: skipReason(job, step) } as const;
     }
     const group = job.groups.find((g) => g.id === target.groupId);
-    if (!group) return { problem: 'This group is not saved in the job yet. Save the job first.' } as const;
+    if (!group) return { problem: 'This section is not saved in the job yet. Save the job first.' } as const;
     const inGroup = job.steps.filter((s) => s.groupId === group.id);
     const offSteps = inGroup.filter((s) => !s.enabled);
     return {
-      title: `Run the group “${group.name}”`,
+      title: `Run the section “${group.name}”`,
       steps: includeOff ? inGroup : inGroup.filter((s) => s.enabled),
       offSteps,
-      why: group.enabled ? null : 'This group is switched off.',
+      why: group.enabled ? null : 'This section is switched off.',
     } as const;
   }, [job, target, includeOff]);
 
@@ -185,7 +185,7 @@ export function RunPartDialog({
             {ready.offSteps.length > 0 && (
               <label className="field-row" style={{ alignItems: 'center', gap: 8 }}>
                 <input type="checkbox" checked={includeOff} onChange={(e) => setIncludeOff(e.target.checked)} />
-                Also run the {plural(ready.offSteps.length, 'step')} in this group that{' '}
+                Also run the {plural(ready.offSteps.length, 'step')} in this section that{' '}
                 {ready.offSteps.length === 1 ? 'is' : 'are'} switched off
               </label>
             )}
@@ -266,7 +266,7 @@ export function RunStepButton({ jobId, mappingId, label }: { jobId: number | nul
   );
 }
 
-/** A small play button for a group header: runs just that saved group's steps (after a confirmation). */
+/** A small play button for a section header: runs just that saved section's steps (after a confirmation). */
 export function RunGroupButton({ jobId, groupId, label }: { jobId: number | null; groupId: number | null | undefined; label?: string }) {
   const [open, setOpen] = useState(false);
   if (!jobId || !groupId) return null;
@@ -275,8 +275,8 @@ export function RunGroupButton({ jobId, groupId, label }: { jobId: number | null
       <button
         type="button"
         className="icon-button"
-        title="Run this group"
-        aria-label={label ? `Run group ${label}` : 'Run this group'}
+        title="Run this section"
+        aria-label={label ? `Run section ${label}` : 'Run this section'}
         onClick={() => setOpen(true)}
       >
         <Icon name="play" size={14} />
@@ -289,7 +289,7 @@ export function RunGroupButton({ jobId, groupId, label }: { jobId: number | null
 type StepState = { kind: 'ran'; outcome: StepRunOutcome } | { kind: 'skipped' } | { kind: 'failed'; error: string };
 
 /**
- * Walks the saved job's steps in order (all of them, or one group's): shows the next step, runs or skips it, shows
+ * Walks the saved job's steps in order (all of them, or one section's): shows the next step, runs or skips it, shows
  * what it did, and moves on. Steps a normal run would skip are shown as such and skipped by default (Run anyway is
  * offered). Each step that runs is its own history row, marked "Step by step", so each can be undone on its own.
  */
@@ -385,7 +385,7 @@ export function Stepper({ jobId, onClose }: { jobId: number; onClose: () => void
               <option value="">All steps of the job</option>
               {job.groups.map((g) => (
                 <option key={g.id} value={g.id}>
-                  Only the group “{g.name}”{g.enabled ? '' : ' (off)'}
+                  Only the section “{g.name}”{g.enabled ? '' : ' (off)'}
                 </option>
               ))}
             </select>
@@ -427,7 +427,7 @@ export function Stepper({ jobId, onClose }: { jobId: number; onClose: () => void
           <section className="panel" style={{ padding: 12, margin: '8px 0' }} aria-label="Next step">
             <p className="muted" style={{ margin: 0 }}>
               Step {index + 1} of {steps.length}
-              {current.groupId != null && groupName(current.groupId) ? ` · group “${groupName(current.groupId)}”` : ''}
+              {current.groupId != null && groupName(current.groupId) ? ` · section “${groupName(current.groupId)}”` : ''}
             </p>
             <h4 style={{ margin: '4px 0' }}>{current.name}</h4>
             <StepRoute step={current} />

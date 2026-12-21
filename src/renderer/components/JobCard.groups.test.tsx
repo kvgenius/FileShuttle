@@ -40,29 +40,29 @@ function render(record: JobRecord): string {
 }
 
 describe('JobCard step groups', () => {
-  it('shows each group as a box holding its steps, at its first step, numbered in run order', () => {
+  it('shows each section as a box holding its steps, at its first step, numbered in run order', () => {
     const html = render(job);
-    const boxes = html.match(/<li class="step-group-card[^"]*"[^>]*aria-label="Group [^"]+"/g) ?? [];
-    expect(boxes.map((b) => b.match(/aria-label="Group ([^"]+)"/)![1])).toEqual(['Nightly', 'Paused']);
+    const boxes = html.match(/<li class="step-group-card[^"]*"[^>]*aria-label="Section [^"]+"/g) ?? [];
+    expect(boxes.map((b) => b.match(/aria-label="Section ([^"]+)"/)![1])).toEqual(['Nightly', 'Paused']);
     // Nightly holds steps 1 and 3, before step 2.
-    const nightly = html.indexOf('Group Nightly');
-    const paused = html.indexOf('Group Paused');
+    const nightly = html.indexOf('Section Nightly');
+    const paused = html.indexOf('Section Paused');
     const stepAt = (n: number) => html.indexOf(`title="Step ${n}`);
     expect(nightly).toBeLessThan(stepAt(1));
     expect(stepAt(1)).toBeLessThan(stepAt(3));
     expect(stepAt(3)).toBeLessThan(stepAt(2));
     expect(stepAt(2)).toBeLessThan(paused);
     expect(paused).toBeLessThan(stepAt(4));
-    // The empty group has no box.
-    expect(html).not.toContain('Group Empty');
+    // The empty section has no box.
+    expect(html).not.toContain('Section Empty');
   });
 
-  it('dims a switched-off group and its steps once, by the box', () => {
+  it('dims a switched-off section and its steps once, by the box', () => {
     const html = render(job);
     expect(html).toContain('class="step-group-card is-off compact"');
     expect(html).toContain('<span class="badge subtle">Off</span>');
     // Step 4 runs only when its group is on: the box dims it, not the line. Step 5 is off on its own.
-    expect(html).toMatch(/<li class="job-step" title="Step 4 \(its group is off, skipped\)"/);
+    expect(html).toMatch(/<li class="job-step" title="Step 4 \(its section is off, skipped\)"/);
     expect(html).toMatch(/<li class="job-step is-off" title="Step 5 \(off, skipped\)"/);
   });
 

@@ -79,8 +79,8 @@ const newGroupKey = () => `new-${(nextGroupKey += 1)}`;
 function freshGroupName(groups: GroupDraft[]): string {
   const taken = new Set(groups.map((g) => g.name.trim().toLowerCase()));
   let n = groups.length + 1;
-  while (taken.has(`group ${n}`)) n += 1;
-  return `Group ${n}`;
+  while (taken.has(`section ${n}`)) n += 1;
+  return `Section ${n}`;
 }
 
 /** A fresh form for each job (and for a new one), so moving between them never carries one job's edits into another. */
@@ -173,7 +173,7 @@ function JobEditor() {
   const groupOf = (draftKey: string): GroupDraft | null => groups.find((g) => g.key === stepGroups[draftKey]) ?? null;
   const groupKeyOf = (draft: MappingDraft): string | null => groupOf(draft.key)?.key ?? null;
   const groupKeys = groups.map((g) => g.key);
-  const groupName = (key: string) => groups.find((g) => g.key === key)?.name.trim() || 'Unnamed group';
+  const groupName = (key: string) => groups.find((g) => g.key === key)?.name.trim() || 'Unnamed section';
   const formState: JobFormState = {
     name,
     enabled,
@@ -470,7 +470,7 @@ function JobEditor() {
               onClick={() => move(i, -1)}
               disabled={!canMove(i, -1)}
               aria-label={`Move ${label(i)} up`}
-              title={group ? 'Move up within the group' : 'Move up'}
+              title={group ? 'Move up within the section' : 'Move up'}
             >
               <Icon name="up" size={16} />
             </button>
@@ -480,7 +480,7 @@ function JobEditor() {
               onClick={() => move(i, 1)}
               disabled={!canMove(i, 1)}
               aria-label={`Move ${label(i)} down`}
-              title={group ? 'Move down within the group' : 'Move down'}
+              title={group ? 'Move down within the section' : 'Move down'}
             >
               <Icon name="down" size={16} />
             </button>
@@ -516,9 +516,9 @@ function JobEditor() {
               ? [{ label: 'Move to…', icon: 'down' as const, onSelect: () => setMoveTarget({ key: draft.key, text: String(i + 1), error: null }) }]
               : []),
             {
-              label: 'Move to group…',
+              label: 'Move to section…',
               icon: 'folder',
-              title: 'Put this step in a group, or take it out of one',
+              title: 'Put this step in a section, or take it out of one',
               onSelect: () => setGroupTarget(draft.key),
             },
             {
@@ -694,10 +694,10 @@ function JobEditor() {
             type="button"
             className="text"
             onClick={addGroup}
-            title="Steps in a group are switched on and off together"
+            title="Steps in a section are switched on and off together"
           >
             <Icon name="plus" size={14} />
-            Add group
+            Add section
           </button>
           <StepByStepButton jobId={jobId} />
         </div>
@@ -723,7 +723,7 @@ function JobEditor() {
           <div className="notice">
             <Icon name="alert" size={16} />
             <p>
-              Some groups had steps spread out in the job. Each group&apos;s steps are now listed together, where its
+              Some sections had steps spread out in the job. Each section&apos;s steps are now listed together, where its
               first step was, and they run in the order shown once your next change saves.
             </p>
           </div>
@@ -734,12 +734,12 @@ function JobEditor() {
             if (block.kind === 'step') return renderStep(block.step, block.index, null);
             const group = groups.find((g) => g.key === block.key);
             if (!group) return null;
-            const groupLabel = group.name.trim() || 'Unnamed group';
+            const groupLabel = group.name.trim() || 'Unnamed section';
             const hasSteps = block.steps.length > 0;
             return (
               <StepGroupBox
                 key={group.key}
-                label={`Group ${groupLabel}`}
+                label={`Section ${groupLabel}`}
                 enabled={group.enabled}
                 count={block.steps.length}
                 offBadge={false}
@@ -751,8 +751,8 @@ function JobEditor() {
                         className="icon-button"
                         onClick={() => moveGroupBy(group.key, -1)}
                         disabled={!canMoveGroup(group.key, -1)}
-                        aria-label={`Move group ${groupLabel} up`}
-                        title={hasSteps ? 'Move the group up' : 'Add a step to place this group'}
+                        aria-label={`Move section ${groupLabel} up`}
+                        title={hasSteps ? 'Move the section up' : 'Add a step to place this section'}
                       >
                         <Icon name="up" size={16} />
                       </button>
@@ -761,8 +761,8 @@ function JobEditor() {
                         className="icon-button"
                         onClick={() => moveGroupBy(group.key, 1)}
                         disabled={!canMoveGroup(group.key, 1)}
-                        aria-label={`Move group ${groupLabel} down`}
-                        title={hasSteps ? 'Move the group down' : 'Add a step to place this group'}
+                        aria-label={`Move section ${groupLabel} down`}
+                        title={hasSteps ? 'Move the section down' : 'Add a step to place this section'}
                       >
                         <Icon name="down" size={16} />
                       </button>
@@ -772,7 +772,7 @@ function JobEditor() {
                 title={
                   <input
                     type="text"
-                    aria-label="Group name"
+                    aria-label="Section name"
                     value={group.name}
                     maxLength={80}
                     onChange={(e) => changeGroup(group.key, { name: e.target.value })}
@@ -787,7 +787,7 @@ function JobEditor() {
                     />
                     <RunGroupButton jobId={jobId} groupId={savedGroupId(group)} label={groupLabel} />
                     <OverflowMenu
-                      label={`Actions for group ${groupLabel}`}
+                      label={`Actions for section ${groupLabel}`}
                       items={[
                         { label: 'Add step', icon: 'plus', onSelect: () => addStep(group.key) },
                         {
@@ -796,7 +796,7 @@ function JobEditor() {
                           onSelect: () => changeGroup(group.key, { enabled: !group.enabled }),
                         },
                         {
-                          label: 'Delete group',
+                          label: 'Delete section',
                           icon: 'trash',
                           danger: true,
                           title: 'Its steps stay in the job, ungrouped',
@@ -809,7 +809,7 @@ function JobEditor() {
                 footer={
                   <button type="button" className="text step-group-add" onClick={() => addStep(group.key)}>
                     <Icon name="plus" size={14} />
-                    Add step to this group
+                    Add step to this section
                   </button>
                 }
               >
@@ -817,7 +817,7 @@ function JobEditor() {
                   <ol className="step-list">{block.steps.map((placed) => renderStep(placed.step, placed.index, group))}</ol>
                 ) : (
                   <p className="hint" style={{ margin: 0 }}>
-                    No steps yet. Add one here, or use Move to group on a step.
+                    No steps yet. Add one here, or use Move to section on a step.
                   </p>
                 )}
               </StepGroupBox>
@@ -834,10 +834,10 @@ function JobEditor() {
             type="button"
             className="outline add-step add-group"
             onClick={addGroup}
-            title="Steps in a group are switched on and off together"
+            title="Steps in a section are switched on and off together"
           >
             <Icon name="plus" size={16} />
-            Add group
+            Add section
           </button>
         </div>
       </section>
@@ -958,11 +958,11 @@ function JobEditor() {
       {groupTarget && groupTargetIndex >= 0 && (
         <div className="dialog-overlay">
           <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="move-group-title">
-            <h3 id="move-group-title">Move {label(groupTargetIndex)} to a group</h3>
+            <h3 id="move-group-title">Move {label(groupTargetIndex)} to a section</h3>
             <p className="muted">
-              A step joins the end of the group&apos;s steps. Steps in a group are switched on and off together.
+              A step joins the end of the section&apos;s steps. Steps in a section are switched on and off together.
             </p>
-            <div className="choice-grid" role="radiogroup" aria-label="Group">
+            <div className="choice-grid" role="radiogroup" aria-label="Section">
               {groups.map((g) => {
                 const count = drafts.filter((d) => groupKeyOf(d) === g.key).length;
                 const current = groupKeyOf(drafts[groupTargetIndex]) === g.key;
@@ -975,7 +975,7 @@ function JobEditor() {
                     className={`choice${current ? ' selected' : ''}`}
                     onClick={() => setStepGroup(groupTarget, g.key)}
                   >
-                    <strong>{g.name.trim() || 'Unnamed group'}</strong>
+                    <strong>{g.name.trim() || 'Unnamed section'}</strong>
                     <span>
                       {count} step{count === 1 ? '' : 's'}
                       {g.enabled ? '' : ' · off'}
@@ -990,12 +990,12 @@ function JobEditor() {
                 className={`choice${groupKeyOf(drafts[groupTargetIndex]) === null ? ' selected' : ''}`}
                 onClick={() => setStepGroup(groupTarget, null)}
               >
-                <strong>No group</strong>
+                <strong>No section</strong>
                 <span>A step on its own</span>
               </button>
               <button type="button" role="radio" aria-checked={false} className="choice" onClick={() => setStepGroup(groupTarget, 'new')}>
-                <strong>New group</strong>
-                <span>Start a group with this step in it</span>
+                <strong>New section</strong>
+                <span>Start a section with this step in it</span>
               </button>
             </div>
             <div className="dialog-actions">
@@ -1008,14 +1008,14 @@ function JobEditor() {
       {removeGroupTarget && (
         <div className="dialog-overlay">
           <div className="dialog" role="dialog" aria-modal="true">
-            <h3>Delete the group {removeGroupTarget.name.trim() || 'without a name'}?</h3>
+            <h3>Delete the section {removeGroupTarget.name.trim() || 'without a name'}?</h3>
             <p>
-              Its steps stay in the job where they are, no longer grouped.{' '}
+              Its steps stay in the job where they are, no longer in a section.{' '}
               {isNew ? 'It is left out of the job.' : 'It is deleted from the job right away.'}
             </p>
             <div className="dialog-actions">
               <button className="outline" onClick={() => setConfirmRemoveGroup(null)}>Cancel</button>
-              <button className="primary danger-fill" onClick={() => removeGroup(removeGroupTarget.key)}>Delete group</button>
+              <button className="primary danger-fill" onClick={() => removeGroup(removeGroupTarget.key)}>Delete section</button>
             </div>
           </div>
         </div>

@@ -76,9 +76,9 @@ export function buildJobInput(state: JobFormState, ids: SavedIds = emptySavedIds
   const groupNames = new Set<string>();
   for (const group of groups) {
     const groupName = group.name.trim();
-    if (!groupName) return { error: 'Every group needs a name.' };
+    if (!groupName) return { error: 'Every section needs a name.' };
     if (groupNames.has(groupName.toLowerCase())) {
-      return { error: `There are two groups called "${groupName}". Give each group its own name.` };
+      return { error: `There are two sections called "${groupName}". Give each section its own name.` };
     }
     groupNames.add(groupName.toLowerCase());
   }

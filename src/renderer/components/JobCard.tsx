@@ -159,7 +159,7 @@ export default function JobCard({ record, onChanged, machineName, placeOf }: Pro
     const to = step.actionType !== 'delete' && step.destPath ? placeOf?.(step.destPath) : undefined;
     const crosses = !!from && !!to && from.label !== to.label;
     const runs = stepRuns(record, step);
-    const offWhy = step.enabled ? ' (its group is off, skipped)' : ' (off, skipped)';
+    const offWhy = step.enabled ? ' (its section is off, skipped)' : ' (off, skipped)';
     return (
       <li
         key={`${step.id}-${i}`}
@@ -225,7 +225,7 @@ export default function JobCard({ record, onChanged, machineName, placeOf }: Pro
               const group = record.groups.find((g) => g.id === block.key);
               if (!group || block.steps.length === 0) return null;
               return (
-                <StepGroupBox key={`g${group.id}`} label={`Group ${group.name}`} title={group.name} enabled={group.enabled} className="compact">
+                <StepGroupBox key={`g${group.id}`} label={`Section ${group.name}`} title={group.name} enabled={group.enabled} className="compact">
                   <ol className="job-steps">{block.steps.map((placed) => renderStep(placed.step, placed.index, true))}</ol>
                 </StepGroupBox>
               );

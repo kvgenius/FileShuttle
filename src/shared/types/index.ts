@@ -235,7 +235,7 @@ export type RunScope = (typeof RUN_SCOPES)[number];
 
 export function runScopeLabel(scope: RunScope | null | undefined): string | null {
   if (scope === 'step') return 'Only this step';
-  if (scope === 'group') return 'Only this group';
+  if (scope === 'group') return 'Only this section';
   if (scope === 'stepper') return 'Step by step';
   return null;
 }

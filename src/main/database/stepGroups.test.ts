@@ -85,7 +85,7 @@ describe('step groups in the database', () => {
       [g1, true, 0],
       [g2, false, 1],
     ]);
-    expect(() => repo.addGroup(db, jobId, { name: 'one' })).toThrow(/already has a group called "one"/);
+    expect(() => repo.addGroup(db, jobId, { name: 'one' })).toThrow(/already has a section called "one"/);
     expect(() => repo.addGroup(db, jobId, { name: '  ' })).toThrow(/needs a name/);
 
     repo.setMappingGroup(db, a.id, g1);
@@ -191,13 +191,13 @@ describe('step groups in the database', () => {
 
     expect(() =>
       repo.updateJob(db, jobId, { ...jobInput('j', []), groups: [{ name: 'Same', enabled: true }, { name: 'same', enabled: true }] })
-    ).toThrow(/already has a group called "same"/);
+    ).toThrow(/already has a section called "same"/);
     expect(() =>
       repo.updateJob(db, jobId, {
         ...jobInput('j', []),
         mappings: [{ ...mappingInput('a', '/a', '/b'), id: a.id, groupKey: 'nope' }],
       })
-    ).toThrow(/names a group that is not part of this job/);
+    ).toThrow(/names a section that is not part of this job/);
   });
 
   it('copies groups with a cloned job, and deletes them with the job', () => {

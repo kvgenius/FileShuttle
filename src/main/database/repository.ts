@@ -306,24 +306,24 @@ export function getGroup(db: Database, groupId: number): StepGroup | null {
 
 function requireGroup(db: Database, groupId: number): StepGroup {
   const group = getGroup(db, Number(groupId));
-  if (!group) throw new Error('That group no longer exists.');
+  if (!group) throw new Error('That section no longer exists.');
   return group;
 }
 
 /** The group, which must be one of this job's: a step is only ever put in a group of its own job. */
 function requireJobGroup(db: Database, jobId: number, groupId: number): StepGroup {
   const group = getGroup(db, Number(groupId));
-  if (!group || group.jobId !== jobId) throw new Error(`Group #${groupId} is not part of this job.`);
+  if (!group || group.jobId !== jobId) throw new Error(`Section #${groupId} is not part of this job.`);
   return group;
 }
 
 /** A group's name, trimmed; refused when empty, too long, or (ignoring case) the name of another group of the job. */
 function cleanGroupName(name: unknown, others: string[]): string {
-  if (typeof name !== 'string' || !name.trim()) throw new Error('A group needs a name.');
+  if (typeof name !== 'string' || !name.trim()) throw new Error('A section needs a name.');
   const trimmed = name.trim();
-  if (trimmed.length > MAX_GROUP_NAME_LENGTH) throw new Error(`A group name can be at most ${MAX_GROUP_NAME_LENGTH} characters.`);
+  if (trimmed.length > MAX_GROUP_NAME_LENGTH) throw new Error(`A section name can be at most ${MAX_GROUP_NAME_LENGTH} characters.`);
   if (others.some((other) => other.toLowerCase() === trimmed.toLowerCase())) {
-    throw new Error(`This job already has a group called "${trimmed}".`);
+    throw new Error(`This job already has a section called "${trimmed}".`);
   }
   return trimmed;
 }
@@ -409,14 +409,14 @@ function syncJobGroups(db: Database, jobId: number, wanted: JobGroupInput[] | un
     for (const group of current) keys.set(String(group.id), group.id);
     return keys;
   }
-  if (!Array.isArray(wanted)) throw new Error('The groups must be a list.');
+  if (!Array.isArray(wanted)) throw new Error('The sections must be a list.');
   const currentIds = new Set(current.map((g) => g.id));
   const listed = new Set<number>();
   const names: string[] = [];
   for (const entry of wanted) {
-    if (!entry || typeof entry !== 'object') throw new Error('That is not a group.');
+    if (!entry || typeof entry !== 'object') throw new Error('That is not a section.');
     if (entry.id != null) {
-      if (!currentIds.has(entry.id) || listed.has(entry.id)) throw new Error(`Group #${entry.id} is not part of this job.`);
+      if (!currentIds.has(entry.id) || listed.has(entry.id)) throw new Error(`Section #${entry.id} is not part of this job.`);
       listed.add(entry.id);
     }
     names.push(cleanGroupName(entry.name, names));
@@ -439,7 +439,7 @@ function syncJobGroups(db: Database, jobId: number, wanted: JobGroupInput[] | un
       id = insertGroupRow(db, jobId, names[index], entry.enabled !== false, index);
     }
     if (typeof entry.key === 'string' && entry.key) {
-      if (keys.has(entry.key) && keys.get(entry.key) !== id) throw new Error(`Two groups use the key "${entry.key}".`);
+      if (keys.has(entry.key) && keys.get(entry.key) !== id) throw new Error(`Two sections use the key "${entry.key}".`);
       keys.set(entry.key, id);
     }
   });
@@ -454,7 +454,7 @@ function groupForEntry(db: Database, jobId: number, entry: JobMappingInput, keys
   if (entry.groupKey !== undefined) {
     if (entry.groupKey === null || entry.groupKey === '') return null;
     const id = keys.get(String(entry.groupKey));
-    if (id === undefined) throw new Error(`Step "${entry.name}" names a group that is not part of this job.`);
+    if (id === undefined) throw new Error(`Step "${entry.name}" names a section that is not part of this job.`);
     return id;
   }
   if (entry.groupId === undefined) return undefined;

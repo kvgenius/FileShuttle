@@ -79,7 +79,7 @@ describe('buildJobInput', () => {
     expect('error' in buildJobInput(form({ drafts: [step('same', { destPath: '/data/in' })] }))).toBe(true);
     expect(
       buildJobInput(form({ groups: [{ key: 'a', name: 'X', enabled: true }, { key: 'b', name: 'x', enabled: true }] }))
-    ).toEqual({ error: 'There are two groups called "x". Give each group its own name.' });
+    ).toEqual({ error: 'There are two sections called "x". Give each section its own name.' });
   });
 });
 
