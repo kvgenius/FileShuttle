@@ -54,3 +54,12 @@ describe('StepGroupBox', () => {
     expect(html).not.toContain('step-group-fold');
   });
 });
+
+describe('StepGroupBox badge', () => {
+  it('shows what it is given after the step count, and nothing when given nothing', () => {
+    const with_ = renderToStaticMarkup(<StepGroupBox as="div" label="Section G" title="G" enabled count={1} badge={<i>on holocron</i>} />);
+    expect(with_).toContain('<i>on holocron</i>');
+    expect(with_.indexOf('1 step')).toBeLessThan(with_.indexOf('on holocron'));
+    expect(renderToStaticMarkup(<StepGroupBox as="div" label="Section G" title="G" enabled count={1} />)).not.toContain('<i>');
+  });
+});

@@ -125,6 +125,7 @@ export default function Jobs() {
             onChanged={load}
             machineName={machines.length > 1 ? machines.find((m) => m.id === record.workerId)?.name : undefined}
             placeOf={places.legend.length > 1 ? places.placeOf(record) : undefined}
+            machines={machines.length > 1 ? machines : undefined}
           />
         ))
       )}

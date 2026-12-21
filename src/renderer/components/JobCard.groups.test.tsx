@@ -73,3 +73,35 @@ describe('JobCard step groups', () => {
     expect((html.match(/<li class="job-step/g) ?? []).length).toBe(5);
   });
 });
+
+describe('JobCard sections on other machines', () => {
+  const machines = [
+    { id: 'w-pc', name: 'KVG PC' },
+    { id: 'w-holo', name: 'holocron' },
+  ];
+  const withMachine = (workerId: string | null) =>
+    ({ ...job, groups: job.groups.map((g) => (g.id === 10 ? { ...g, workerId } : { ...g, workerId: null })) }) as unknown as JobRecord;
+  const renderWith = (record: JobRecord, list = machines) =>
+    renderToStaticMarkup(
+      <MemoryRouter>
+        <JobCard record={record} onChanged={() => undefined} machines={list} />
+      </MemoryRouter>
+    );
+
+  it('names the machine on a section that runs somewhere other than the job, in that machine\'s color', () => {
+    const html = renderWith(withMachine('w-holo'));
+    expect(html).toContain('This section runs on holocron');
+    expect(html).toMatch(/class="machine-chip loc loc-1"/);
+    // Only the one section differs.
+    expect(html.match(/machine-chip/g)).toHaveLength(1);
+  });
+
+  it('says nothing for a section on the job\'s own machine, or with no machine of its own', () => {
+    expect(renderWith(withMachine(null))).not.toContain('machine-chip');
+    expect(renderWith(withMachine('w-pc'))).not.toContain('machine-chip');
+  });
+
+  it('says nothing when the machine list is not known (a single-machine setup)', () => {
+    expect(renderWith(withMachine('w-holo'), [])).not.toContain('machine-chip');
+  });
+});

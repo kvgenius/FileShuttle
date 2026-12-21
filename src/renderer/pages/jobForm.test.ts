@@ -31,7 +31,7 @@ describe('buildJobInput', () => {
     const a = step('a', { id: 7 });
     const b = step('b');
     const built = buildJobInput(
-      form({ drafts: [a, b], groups: [{ key: 'g3', id: 3, name: 'Night', enabled: false }], stepGroups: { [b.key]: 'g3' } })
+      form({ drafts: [a, b], groups: [{ key: 'g3', id: 3, name: 'Night', enabled: false, workerId: null }], stepGroups: { [b.key]: 'g3' } })
     );
     expect('error' in built).toBe(false);
     if ('error' in built) return;
@@ -39,7 +39,7 @@ describe('buildJobInput', () => {
       ['a', 7, null],
       ['b', undefined, 'g3'],
     ]);
-    expect(built.input.groups).toEqual([{ id: 3, key: 'g3', name: 'Night', enabled: false }]);
+    expect(built.input.groups).toEqual([{ id: 3, key: 'g3', name: 'Night', enabled: false, workerId: null }]);
     expect(built.stepKeys).toEqual([a.key, b.key]);
   });
 
@@ -50,9 +50,9 @@ describe('buildJobInput', () => {
       form({
         drafts: [a, b],
         groups: [
-          { key: 'empty', name: 'Empty', enabled: true },
-          { key: 'late', name: 'Late', enabled: true },
-          { key: 'early', name: 'Early', enabled: true },
+          { key: 'empty', name: 'Empty', enabled: true, workerId: null },
+          { key: 'late', name: 'Late', enabled: true, workerId: null },
+          { key: 'early', name: 'Early', enabled: true, workerId: null },
         ],
         stepGroups: { [a.key]: 'early', [b.key]: 'late' },
       })
@@ -78,7 +78,7 @@ describe('buildJobInput', () => {
     expect('error' in buildJobInput(form({ name: '  ' }))).toBe(true);
     expect('error' in buildJobInput(form({ drafts: [step('same', { destPath: '/data/in' })] }))).toBe(true);
     expect(
-      buildJobInput(form({ groups: [{ key: 'a', name: 'X', enabled: true }, { key: 'b', name: 'x', enabled: true }] }))
+      buildJobInput(form({ groups: [{ key: 'a', name: 'X', enabled: true, workerId: null }, { key: 'b', name: 'x', enabled: true, workerId: null }] }))
     ).toEqual({ error: 'There are two sections called "x". Give each section its own name.' });
   });
 });
@@ -90,7 +90,7 @@ describe('saving a job as it changes', () => {
   it('takes only new ids from a reply, so the next save updates the steps and groups instead of adding them again', () => {
     const a = step('a', { id: 7 });
     const b = step('b');
-    const state = form({ drafts: [a, b], groups: [{ key: 'new-1', name: 'G', enabled: true }] });
+    const state = form({ drafts: [a, b], groups: [{ key: 'new-1', name: 'G', enabled: true, workerId: null }] });
     const first = buildJobInput(state);
     if ('error' in first) throw new Error(first.error);
     const ids = recordSavedIds(emptySavedIds(), record([7, 12], [40]), first.stepKeys, first.groupKeys);
@@ -153,5 +153,45 @@ describe('saving a job as it changes', () => {
     expect(server).not.toHaveBeenCalled();
     expect(saver.status.state).toBe('invalid');
     expect(state.intervalMinutes).toBe('soon'); // What was typed stays in the form for fixing.
+  });
+});
+
+describe('sections on other machines in the job form', () => {
+  const far = { key: 'far', name: 'Far', enabled: true, workerId: 'holo' };
+  const near = { key: 'near', name: 'Near', enabled: true, workerId: null };
+
+  it('says which machine each step runs on: its section\'s, else the job\'s', async () => {
+    const { stepMachineId, runsElsewhere } = await import('./jobForm');
+    const a = step('a');
+    const b = step('b');
+    const c = step('c');
+    const state = form({ drafts: [a, b, c], groups: [far, near], stepGroups: { [a.key]: 'far', [b.key]: 'near' } });
+    expect(stepMachineId(state, a.key)).toBe('holo');
+    expect(stepMachineId(state, b.key)).toBe('local');
+    expect(stepMachineId(state, c.key)).toBe('local');
+    expect(runsElsewhere(far, 'local')).toBe(true);
+    expect(runsElsewhere(near, 'local')).toBe(false);
+    // A section set to the job's own machine is not "elsewhere".
+    expect(runsElsewhere({ workerId: 'local' }, 'local')).toBe(false);
+  });
+
+  it('sends each section\'s machine in the save and notices a change of it', () => {
+    const a = step('a');
+    const state = form({ drafts: [a], groups: [far], stepGroups: { [a.key]: 'far' } });
+    const built = buildJobInput(state);
+    if ('error' in built) throw new Error(built.error);
+    expect(built.input.groups).toEqual([{ id: undefined, key: 'far', name: 'Far', enabled: true, workerId: 'holo' }]);
+    const moved = form({ drafts: [a], groups: [{ ...far, workerId: null }], stepGroups: { [a.key]: 'far' } });
+    expect(changeSignature(moved)).not.toBe(changeSignature(state));
+  });
+
+  it('refuses a job that starts when files arrive with a step in a section on another machine', () => {
+    const a = step('a');
+    const b = step('b');
+    const watching = form({ scheduleType: 'watch', drafts: [a, b], groups: [far, near], stepGroups: { [a.key]: 'far' } });
+    expect(buildJobInput(watching)).toMatchObject({ error: expect.stringMatching(/when files arrive must keep all of its sections/) });
+    // An empty section on another machine is harmless, and so is a section on the job's own machine.
+    expect('error' in buildJobInput(form({ scheduleType: 'watch', drafts: [a, b], groups: [far, near], stepGroups: { [b.key]: 'near' } }))).toBe(false);
+    expect('error' in buildJobInput({ ...watching, scheduleType: 'daily_at' })).toBe(false);
   });
 });

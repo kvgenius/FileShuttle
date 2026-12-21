@@ -95,3 +95,36 @@ describe('editorPlaces', () => {
     expect(editorPlaces([], undefined, local, machines).show).toBe(false);
   });
 });
+
+describe('a step in a section on another machine', () => {
+  const job = {
+    id: 1,
+    workerId: pc.id,
+    groups: [{ id: 5, workerId: holocron.id }],
+    steps: [
+      { sourcePath: 'C:\\in', destPath: 'C:\\out', actionType: 'move', groupId: null },
+      { sourcePath: '/srv/old', destPath: '', actionType: 'delete', groupId: 5 },
+    ],
+  };
+
+  it('is placed on the section\'s machine, not the job\'s', () => {
+    const { legend, placeOf } = buildPlaces([job], machines);
+    expect(legend.map((l) => l.label).sort()).toEqual(['KVG PC 5070TI', 'holocron']);
+    // The same kind of local path is on whichever machine the step runs on.
+    expect(placeOf(job)('/srv/old', holocron.id)?.label).toBe('holocron');
+    expect(placeOf(job)('C:\\in')?.label).toBe('KVG PC 5070TI');
+  });
+
+  it('is placed the same way in the editor, where each step is named by machine', () => {
+    const current = {
+      workerId: pc.id,
+      steps: [
+        { sourcePath: 'C:\\in', destPath: 'C:\\out', actionType: 'move', machineId: pc.id },
+        { sourcePath: '/srv/old', destPath: '', actionType: 'delete', machineId: holocron.id },
+      ],
+    };
+    const places = editorPlaces([], undefined, current, machines);
+    expect(places.show).toBe(true);
+    expect(places.legend.map((l) => l.label).sort()).toEqual(['KVG PC 5070TI', 'holocron']);
+  });
+});

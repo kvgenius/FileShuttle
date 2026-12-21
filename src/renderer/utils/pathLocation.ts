@@ -70,10 +70,21 @@ export function pathLocation(path: string, jobMachine: MachineRef | null, machin
   return { key: 'machine:?', label: 'This machine' };
 }
 
-/** The steps a job card shows, reduced to what placing needs. */
+/**
+ * The steps a job card shows, reduced to what placing needs. A step in a section that runs on another machine is
+ * placed relative to that machine: from the section (`groupId` into `groups`), or named outright (`machineId`).
+ */
 interface JobLike {
   workerId?: string | null;
-  steps: { sourcePath: string; destPath: string; actionType: string }[];
+  groups?: { id: number; workerId?: string | null }[] | null;
+  steps: { sourcePath: string; destPath: string; actionType: string; groupId?: number | null; machineId?: string | null }[];
+}
+
+/** The machine a step runs on (see shared/stepMachines): named, else its section's, else the job's. */
+function stepMachineOf(job: JobLike, step: JobLike['steps'][number]): string | null | undefined {
+  if (step.machineId) return step.machineId;
+  const group = step.groupId == null ? null : job.groups?.find((g) => g.id === step.groupId);
+  return group?.workerId || job.workerId;
 }
 
 export interface PlaceLegendItem {
@@ -88,24 +99,25 @@ export interface PlaceLegendItem {
 export function buildPlaces<J extends JobLike>(
   jobs: J[],
   machines: MachineRef[]
-): { legend: PlaceLegendItem[]; placeOf: (job: J) => (path: string) => PlaceLegendItem | undefined } {
-  const machineOf = (job: J): MachineRef | null => machines.find((m) => m.id === job.workerId) ?? null;
-  const locate = (job: J, path: string) => pathLocation(path, machineOf(job), machines);
+): { legend: PlaceLegendItem[]; placeOf: (job: J) => (path: string, machineId?: string | null) => PlaceLegendItem | undefined } {
+  const machineById = (id: string | null | undefined): MachineRef | null => machines.find((m) => m.id === id) ?? null;
+  const locate = (job: J, path: string, machineId?: string | null) =>
+    pathLocation(path, machineById(machineId ?? job.workerId), machines);
   const used = new Map<string, string>();
   for (const job of jobs) {
     for (const step of job.steps) {
       const paths = step.actionType === 'delete' || !step.destPath ? [step.sourcePath] : [step.sourcePath, step.destPath];
       for (const path of paths) {
         if (!path) continue;
-        const loc = locate(job, path);
+        const loc = locate(job, path, stepMachineOf(job, step));
         used.set(loc.key, loc.label);
       }
     }
   }
   const colors = assignLocationColors(machines, used.keys());
   const legend = [...colors].filter(([key]) => used.has(key)).map(([key, color]) => ({ label: used.get(key)!, color }));
-  const placeOf = (job: J) => (path: string) => {
-    const loc = locate(job, path);
+  const placeOf = (job: J) => (path: string, machineId?: string | null) => {
+    const loc = locate(job, path, machineId);
     const color = colors.get(loc.key);
     return color === undefined ? undefined : { label: loc.label, color };
   };
@@ -122,7 +134,7 @@ export function editorPlaces<J extends JobLike & { id?: number }>(
   currentId: number | undefined,
   current: JobLike,
   machines: MachineRef[]
-): { show: boolean; legend: PlaceLegendItem[]; placeOf: (path: string) => PlaceLegendItem | undefined } {
+): { show: boolean; legend: PlaceLegendItem[]; placeOf: (path: string, machineId?: string | null) => PlaceLegendItem | undefined } {
   const all: JobLike[] = [...jobs.filter((j) => currentId === undefined || j.id !== currentId), current];
   const places = buildPlaces(all, machines);
   const placeOf = places.placeOf(current);
@@ -130,7 +142,7 @@ export function editorPlaces<J extends JobLike & { id?: number }>(
   for (const step of current.steps) {
     const paths = step.actionType === 'delete' || !step.destPath ? [step.sourcePath] : [step.sourcePath, step.destPath];
     for (const path of paths) {
-      const place = path ? placeOf(path) : undefined;
+      const place = path ? placeOf(path, stepMachineOf(current, step)) : undefined;
       if (place) mine.set(place.label, place);
     }
   }

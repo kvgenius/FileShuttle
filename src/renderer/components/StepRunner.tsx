@@ -200,6 +200,11 @@ export function RunPartDialog({
             {result.steps.map((outcome) => (
               <OutcomeLine key={outcome.mappingId} outcome={outcome} />
             ))}
+            {result.stoppedBecause && !result.cancelled && (
+              <p className="error-text" role="alert">
+                Stopped: {result.stoppedBecause}
+              </p>
+            )}
             <p className="muted">It is in History, marked as a partial run, and can be undone there.</p>
           </div>
         )}

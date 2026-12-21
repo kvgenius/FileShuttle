@@ -18,6 +18,7 @@ export default function StepGroupBox({
   enabled,
   count,
   lead,
+  badge,
   actions,
   children,
   footer,
@@ -33,6 +34,8 @@ export default function StepGroupBox({
   /** How many steps are in it, shown beside the name. */
   count?: number;
   lead?: ReactNode;
+  /** Shown after the step count, e.g. the machine the section runs on. */
+  badge?: ReactNode;
   actions?: ReactNode;
   children?: ReactNode;
   footer?: ReactNode;
@@ -73,6 +76,7 @@ export default function StepGroupBox({
             {count} step{count === 1 ? '' : 's'}
           </span>
         )}
+        {badge}
         {!enabled && offBadge && <span className="badge subtle">Off</span>}
         <div className="step-group-actions">{actions}</div>
       </div>

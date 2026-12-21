@@ -20,8 +20,9 @@ import MappingFields, {
   emptyDraft,
   type MappingDraft,
 } from '../components/MappingFields';
-import PathText from '../components/PathText';
+import PathText, { type PathPlace } from '../components/PathText';
 import PreviewDialog from '../components/PreviewDialog';
+import MachineChip, { chipForMachine } from '../components/MachineChip';
 import StepGroupBox from '../components/StepGroupBox';
 import { RunGroupButton, RunStepButton, StepByStepButton } from '../components/StepRunner';
 import { Drawer, OverflowMenu, Segmented, Switch } from '../components/ui';
@@ -35,6 +36,8 @@ import {
   emptySavedIds,
   recordSavedIds,
   stepLabel,
+  stepMachineId,
+  runsElsewhere,
   type BuiltJob,
   type GroupDraft,
   type JobFormState,
@@ -154,7 +157,13 @@ function JobEditor() {
         setWorkerId(record.workerId);
         savedWorker.current = record.workerId;
         const loadedDrafts = record.steps.map(draftFromRecord);
-        const loadedGroups = (record.groups ?? []).map((g) => ({ key: `g${g.id}`, id: g.id, name: g.name, enabled: g.enabled }));
+        const loadedGroups = (record.groups ?? []).map((g) => ({
+          key: `g${g.id}`,
+          id: g.id,
+          name: g.name,
+          enabled: g.enabled,
+          workerId: g.workerId ?? null,
+        }));
         const loadedStepGroups: Record<string, string | null> = Object.fromEntries(
           loadedDrafts.map((d, i) => [d.key, record.steps[i].groupId == null ? null : `g${record.steps[i].groupId}`])
         );
@@ -197,10 +206,11 @@ function JobEditor() {
   // Only a new job (which has no autosave) asks before leaving with changes; it is never regrouped.
   const dirty = baseline !== null && baseline !== signature;
 
-  const selected = workers.find((w) => w.id === workerId) ?? null;
   const machineName = (wid: string | null) => workers.find((w) => w.id === wid)?.name ?? '';
   const editingIndex = drafts.findIndex((d) => d.key === editing);
   const editingDraft = editingIndex >= 0 ? drafts[editingIndex] : null;
+  // The step open in the panel browses and checks folders on the machine it runs on (its section's, else the job's).
+  const editingMachineId = editingDraft ? stepMachineId(formState, editingDraft.key) : workerId;
 
   const update = (key: string, draft: MappingDraft) => {
     setDrafts((list) => list.map((d) => (d.key === key ? draft : d)));
@@ -247,7 +257,7 @@ function JobEditor() {
 
   /** A new, empty group (its card shows after the steps). Returns its key. */
   const addGroup = (): string => {
-    const group = { key: newGroupKey(), name: freshGroupName(groups), enabled: true };
+    const group = { key: newGroupKey(), name: freshGroupName(groups), enabled: true, workerId: null };
     setGroups([...groups, group]);
     return group.key;
   };
@@ -268,7 +278,7 @@ function JobEditor() {
     if (groupKey === 'new') {
       target = newGroupKey();
       keys = [...groupKeys, target];
-      setGroups([...groups, { key: target, name: freshGroupName(groups), enabled: true }]);
+      setGroups([...groups, { key: target, name: freshGroupName(groups), enabled: true, workerId: null }]);
     }
     setDrafts([...moveStepToGroup(drafts, groupKeyOf, keys, index, target)]);
     setStepGroups((map) => ({ ...map, [draftKey]: target }));
@@ -294,7 +304,8 @@ function JobEditor() {
   ): Promise<{ text: string; key: string } | null> => {
     const mappings = built.input.mappings;
     for (let i = 0; i < mappings.length; i += 1) {
-      const problem = await hardFolderProblem(mappings[i], state.workerId);
+      // Each step's folders are checked on the machine it runs on (its section's, else the job's).
+      const problem = await hardFolderProblem(mappings[i], stepMachineId(state, built.stepKeys[i]));
       if (problem) return { text: `${stepLabel(state.drafts, i)}: ${problem}`, key: built.stepKeys[i] };
     }
     return null;
@@ -398,12 +409,14 @@ function JobEditor() {
   // Previews one step as it stands in the form -- no need to save first.
   const openPreview = async (index: number) => {
     const draft = drafts[index];
-    const built = draftToInput(draft, workerId);
+    // The step is looked at on the machine it runs on.
+    const machine = stepMachineId(latest.current, draft.key);
+    const built = draftToInput(draft, machine);
     if ('error' in built) {
       stepError(index, built.error);
       return;
     }
-    const problem = await hardFolderProblem(built.input, workerId);
+    const problem = await hardFolderProblem(built.input, machine);
     if (problem) {
       stepError(index, problem);
       return;
@@ -432,13 +445,15 @@ function JobEditor() {
             sourcePath: cleanFolderInput(d.sourcePath),
             destPath: cleanFolderInput(d.destPath),
             actionType: d.actionType,
+            machineId: stepMachineId(formState, d.key),
           })),
         },
         workers
       ),
-    [allJobs, jobId, workerId, drafts, workers]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allJobs, jobId, workerId, drafts, groups, stepGroups, workers]
   );
-  const placeOf = places.show ? places.placeOf : () => undefined;
+  const placeOf: (path: string, machineId?: string | null) => PathPlace | undefined = places.show ? places.placeOf : () => undefined;
   const title = isNew ? 'New job' : name.trim() || 'Edit job';
   const drawerError = error && error.key && error.key === editing ? error.text : null;
   const pageError = error && !(error.key && error.key === editing) ? error.text : null;
@@ -457,8 +472,9 @@ function JobEditor() {
   const renderStep = (draft: MappingDraft, i: number, group: GroupDraft | null) => {
     const source = cleanFolderInput(draft.sourcePath);
     const dest = cleanFolderInput(draft.destPath);
-    const from = source ? placeOf(source) : undefined;
-    const to = draft.actionType !== 'delete' && dest ? placeOf(dest) : undefined;
+    const where = stepMachineId(formState, draft.key);
+    const from = source ? placeOf(source, where) : undefined;
+    const to = draft.actionType !== 'delete' && dest ? placeOf(dest, where) : undefined;
     const crosses = !!from && !!to && from.label !== to.label;
     return (
       <li key={draft.key} className={`step-row${draft.enabled ? '' : ' is-off'}${error?.key === draft.key ? ' has-error' : ''}`}>
@@ -769,6 +785,15 @@ function JobEditor() {
                     </div>
                   )
                 }
+                badge={
+                  runsElsewhere(group, workerId) && chipForMachine(workers, group.workerId) ? (
+                    <MachineChip
+                      name={chipForMachine(workers, group.workerId)!.name}
+                      color={chipForMachine(workers, group.workerId)!.color}
+                      title={`This section runs on ${chipForMachine(workers, group.workerId)!.name}`}
+                    />
+                  ) : undefined
+                }
                 title={
                   <input
                     type="text"
@@ -813,6 +838,31 @@ function JobEditor() {
                   </button>
                 }
               >
+                {severalMachines && (
+                  <label className="section-machine">
+                    <span>Runs on</span>
+                    <select
+                      aria-label={`Machine for section ${groupLabel}`}
+                      value={group.workerId ?? ''}
+                      onChange={(e) => changeGroup(group.key, { workerId: e.target.value || null })}
+                    >
+                      <option value="">Same as the job ({machineName(workerId) || 'its machine'})</option>
+                      {workers
+                        .filter((w) => w.id !== workerId)
+                        .map((w) => (
+                          <option key={w.id} value={w.id} disabled={scheduleType === 'watch' && group.workerId !== w.id}>
+                            {w.name}
+                            {w.kind === 'remote' && !w.online ? ' (offline)' : ''}
+                          </option>
+                        ))}
+                    </select>
+                    {scheduleType === 'watch' && (
+                      <span className="field-hint" style={{ fontWeight: 400 }}>
+                        A job that runs when files arrive keeps all its sections on its own machine.
+                      </span>
+                    )}
+                  </label>
+                )}
                 {hasSteps ? (
                   <ol className="step-list">{block.steps.map((placed) => renderStep(placed.step, placed.index, group))}</ol>
                 ) : (
@@ -892,8 +942,8 @@ function JobEditor() {
           <MappingFields
             draft={editingDraft}
             onChange={(next) => update(editingDraft.key, next)}
-            workerId={workerId}
-            remote={selected?.kind === 'remote'}
+            workerId={editingMachineId}
+            remote={workers.find((w) => w.id === editingMachineId)?.kind === 'remote'}
           />
           <button type="button" className="text danger" style={{ marginTop: 8 }} onClick={() => setConfirmRemove(editingIndex)}>
             <Icon name="trash" size={16} />

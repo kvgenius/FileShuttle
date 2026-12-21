@@ -1,6 +1,7 @@
 import { validateJobInput } from '../../shared/schedule';
 import { groupOrder } from '../../shared/stepLayout';
 import { CreateJobInput, JobMappingInput, JobRecord, ScheduleType } from '../../shared/types';
+import { WATCH_SPANS_MACHINES_MESSAGE } from '../../shared/stepMachines';
 import { draftToInput, type MappingDraft } from '../components/MappingFields';
 
 /** A step group as the job editor edits it. `key` names it in the form (saved ones load as `g<id>`). */
@@ -9,6 +10,8 @@ export interface GroupDraft {
   id?: number;
   name: string;
   enabled: boolean;
+  /** The machine the section runs on; null = the same machine as the job. */
+  workerId: string | null;
 }
 
 /** Everything the job editor edits. */
@@ -57,6 +60,26 @@ function groupOf(state: JobFormState, draftKey: string): GroupDraft | null {
   return state.groups.find((g) => g.key === state.stepGroups[draftKey]) ?? null;
 }
 
+/** The machine a step of the form runs on: its section's machine when the section names one, else the job's. */
+export function stepMachineId(state: JobFormState, draftKey: string): string | null {
+  return groupOf(state, draftKey)?.workerId || state.workerId;
+}
+
+/** True when the section runs on a machine other than the job's. */
+export function runsElsewhere(group: Pick<GroupDraft, 'workerId'>, jobWorkerId: string | null): boolean {
+  return !!group.workerId && group.workerId !== jobWorkerId;
+}
+
+/** Why a job that starts when files arrive cannot be saved with a section on another machine, or null. */
+export function watchProblem(state: JobFormState): string | null {
+  if (state.scheduleType !== 'watch') return null;
+  const usedElsewhere = state.drafts.some((d) => {
+    const group = groupOf(state, d.key);
+    return !!group && runsElsewhere(group, state.workerId);
+  });
+  return usedElsewhere ? WATCH_SPANS_MACHINES_MESSAGE : null;
+}
+
 /**
  * The jobs:create / jobs:update payload for the form, or the first thing wrong with it (which the editor shows and
  * does not save). Folder checks that need the machine (does the folder exist, is it a file) are left to the caller.
@@ -86,6 +109,8 @@ export function buildJobInput(state: JobFormState, ids: SavedIds = emptySavedIds
   const orderedGroups = groupOrder(drafts, (d) => groupOf(state, d.key)?.key ?? null, groups.map((g) => g.key)).map(
     (key) => groups.find((g) => g.key === key)!
   );
+  const watch = watchProblem(state);
+  if (watch) return { error: watch };
   const intervalText = state.intervalMinutes.trim();
   const input: CreateJobInput = {
     workerId: workerId ?? undefined,
@@ -103,6 +128,7 @@ export function buildJobInput(state: JobFormState, ids: SavedIds = emptySavedIds
       key: g.key,
       name: g.name.trim(),
       enabled: g.enabled,
+      workerId: g.workerId,
     })),
   };
   const problem = validateJobInput(input);
@@ -142,7 +168,7 @@ export function changeSignature(state: JobFormState): string {
     state.intervalMinutes,
     state.dailyTimes,
     state.workerId,
-    state.groups.map((g) => [g.key, g.name, g.enabled]),
+    state.groups.map((g) => [g.key, g.name, g.enabled, g.workerId]),
     state.drafts.map(({ key: _key, id: _id, ...rest }) => rest),
     state.drafts.map((d) => groupOf(state, d.key)?.key ?? null),
   ]);
