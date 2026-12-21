@@ -3,7 +3,7 @@ import Icon from './Icon';
 
 /**
  * A step group drawn as a card holding its steps (see ../../shared/stepLayout for where it sits among the steps).
- * Used by the job editor and the job cards. When the group is off, the card and its steps are dimmed.
+ * Used by the job editor and the job cards. When the section is off, the card and its steps are dimmed.
  *
  * The header has three places: `lead` (before the name, e.g. move buttons), `title` (the name, plain or editable)
  * and `actions` (after it, at the right). `actions` is where per-group commands go, such as its switch, its menu
@@ -18,6 +18,7 @@ export default function StepGroupBox({
   enabled,
   count,
   lead,
+  badge,
   actions,
   children,
   footer,
@@ -33,11 +34,13 @@ export default function StepGroupBox({
   /** How many steps are in it, shown beside the name. */
   count?: number;
   lead?: ReactNode;
+  /** Shown after the step count, e.g. the machine the section runs on. */
+  badge?: ReactNode;
   actions?: ReactNode;
   children?: ReactNode;
   footer?: ReactNode;
   className?: string;
-  /** The card's accessible name, e.g. "Group Nightly". */
+  /** The card's accessible name, e.g. "Section Nightly". */
   label: string;
   /** Show an "Off" badge when the group is off (leave it out where a switch beside it already says so). */
   offBadge?: boolean;
@@ -73,6 +76,7 @@ export default function StepGroupBox({
             {count} step{count === 1 ? '' : 's'}
           </span>
         )}
+        {badge}
         {!enabled && offBadge && <span className="badge subtle">Off</span>}
         <div className="step-group-actions">{actions}</div>
       </div>

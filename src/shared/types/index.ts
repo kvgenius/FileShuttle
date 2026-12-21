@@ -72,11 +72,34 @@ export interface RunResult {
   cancelled?: boolean;
   /** Set when "Run now" was queued for a machine that is offline: nothing ran yet, it will when the machine reconnects. */
   queuedFor?: string;
+  /**
+   * Only on a run whose steps are on more than one machine (or on a machine other than the job's): what each part of
+   * the run did, in order. Absent for a run on the job's own machine.
+   */
+  segments?: SegmentOutcome[];
+  /** With `segments`: why the run stopped before its last part, or null when every part ran. */
+  stoppedBecause?: string | null;
+}
+
+/** One contiguous part of a run that is on one machine (see splitIntoSegments). */
+export interface SegmentOutcome {
+  workerId: string;
+  /** The machine's name as it was when the run started. */
+  workerName: string;
+  /** How many steps this part held, and how many of them ran. */
+  stepCount: number;
+  stepsRun: number;
+  /** ok = every step ran without errors; failed = a step had errors or was refused; stopped = could not finish (machine lost, cancelled); notRun = never started. */
+  state: 'ok' | 'failed' | 'stopped' | 'notRun';
+  message: string | null;
 }
 
 export interface MappingRecord {
   id: number;
-  /** The worker (machine) whose folders this mapping works on. */
+  /**
+   * The job's machine (the worker that owns the job and this row). Where the step actually runs is its section's
+   * machine when the section names one, else this: see effectiveWorkerId in shared/stepMachines.ts.
+   */
   workerId: string;
   name: string;
   sourcePath: string;
@@ -93,7 +116,7 @@ export interface MappingRecord {
   keepNewestPerExtension: boolean;
   /** Copy steps only: copy just the files newer than the newest matching file already in the destination. */
   copyNewerOnly?: boolean;
-  /** The job this mapping belongs to. A mapping belongs to exactly one job and runs on that job's machine. */
+  /** The job this mapping belongs to. A mapping belongs to exactly one job; it runs on its section's machine, else the job's. */
   jobId: number;
   /** Its place in the job, from 0. */
   sortOrder: number;
@@ -113,6 +136,11 @@ export interface StepGroup {
   enabled: boolean;
   /** Its place among the job's groups, from 0. */
   sortOrder: number;
+  /**
+   * The machine (worker) this section's steps run on and whose folders they work on; null = the same machine as the
+   * job. A job can then run its sections on different machines, one after another (shown as "section" in the app).
+   */
+  workerId: string | null;
 }
 
 /** A new group (jobs:addGroup) or the fields of one to change (jobs:updateGroup, where both are optional). */
@@ -120,6 +148,8 @@ export interface StepGroupInput {
   name: string;
   /** Default on. */
   enabled?: boolean;
+  /** The machine the section runs on (a known worker); null = same as the job. Left out of an update, the saved one is kept. */
+  workerId?: string | null;
 }
 
 /**
@@ -132,6 +162,8 @@ export interface JobGroupInput {
   key?: string;
   name: string;
   enabled: boolean;
+  /** The machine the section runs on; null = same as the job. Left out of a save, a listed section keeps its saved one. */
+  workerId?: string | null;
 }
 
 export const LOG_RETENTION_PRESETS = [
@@ -235,7 +267,7 @@ export type RunScope = (typeof RUN_SCOPES)[number];
 
 export function runScopeLabel(scope: RunScope | null | undefined): string | null {
   if (scope === 'step') return 'Only this step';
-  if (scope === 'group') return 'Only this group';
+  if (scope === 'group') return 'Only this section';
   if (scope === 'stepper') return 'Step by step';
   return null;
 }
@@ -260,6 +292,8 @@ export interface RunStepsRequest {
 
 /** What one step of a partial run did. */
 export interface StepRunOutcome {
+  /** The history uid of the step's run (protocol 6), so the next part of a run on another machine can follow it. */
+  runUid?: string;
   mappingId: number;
   mappingName: string;
   status: RunStatus;

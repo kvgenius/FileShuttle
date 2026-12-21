@@ -174,11 +174,11 @@ describe('the run lock', () => {
 describe('what may be picked', () => {
   it('refuses a request that names nothing, both, or something not in the job', async () => {
     const { job, groupId } = await threeStepJob();
-    expect(() => pickSteps(job, {})).toThrow(/either some steps or one group/);
-    expect(() => pickSteps(job, { mappingIds: [job.steps[0].id], groupId })).toThrow(/either some steps or one group/);
+    expect(() => pickSteps(job, {})).toThrow(/either some steps or one section/);
+    expect(() => pickSteps(job, { mappingIds: [job.steps[0].id], groupId })).toThrow(/either some steps or one section/);
     expect(() => pickSteps(job, { mappingIds: [] })).toThrow(/at least one step/);
     expect(() => pickSteps(job, { mappingIds: [999_999] })).toThrow(/no longer part of this job/);
-    expect(() => pickSteps(job, { groupId: 999_999 })).toThrow(/group is no longer part/);
+    expect(() => pickSteps(job, { groupId: 999_999 })).toThrow(/section is no longer part/);
   });
 
   it('refuses a group whose steps are all switched off', async () => {

@@ -936,6 +936,11 @@ function initSchema(db: Database): void {
   step('run history: run_scope', () => {
     addColumnIfMissing(db, 'run_history', 'run_scope', 'run_scope TEXT');
   });
+  // Plain addition, last: the machine a section runs on. Null = the same machine as its job, so every existing
+  // section behaves exactly as before. (No table rebuild after this one may drop the column.)
+  step('sections: step_groups.worker_id', () => {
+    addColumnIfMissing(db, 'step_groups', 'worker_id', 'worker_id TEXT REFERENCES workers(id)');
+  });
 }
 
 /**

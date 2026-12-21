@@ -20,8 +20,9 @@ import MappingFields, {
   emptyDraft,
   type MappingDraft,
 } from '../components/MappingFields';
-import PathText from '../components/PathText';
+import PathText, { type PathPlace } from '../components/PathText';
 import PreviewDialog from '../components/PreviewDialog';
+import MachineChip, { chipForMachine } from '../components/MachineChip';
 import StepGroupBox from '../components/StepGroupBox';
 import { RunGroupButton, RunStepButton, StepByStepButton } from '../components/StepRunner';
 import { Drawer, OverflowMenu, Segmented, Switch } from '../components/ui';
@@ -35,6 +36,8 @@ import {
   emptySavedIds,
   recordSavedIds,
   stepLabel,
+  stepMachineId,
+  runsElsewhere,
   type BuiltJob,
   type GroupDraft,
   type JobFormState,
@@ -79,8 +82,8 @@ const newGroupKey = () => `new-${(nextGroupKey += 1)}`;
 function freshGroupName(groups: GroupDraft[]): string {
   const taken = new Set(groups.map((g) => g.name.trim().toLowerCase()));
   let n = groups.length + 1;
-  while (taken.has(`group ${n}`)) n += 1;
-  return `Group ${n}`;
+  while (taken.has(`section ${n}`)) n += 1;
+  return `Section ${n}`;
 }
 
 /** A fresh form for each job (and for a new one), so moving between them never carries one job's edits into another. */
@@ -154,7 +157,13 @@ function JobEditor() {
         setWorkerId(record.workerId);
         savedWorker.current = record.workerId;
         const loadedDrafts = record.steps.map(draftFromRecord);
-        const loadedGroups = (record.groups ?? []).map((g) => ({ key: `g${g.id}`, id: g.id, name: g.name, enabled: g.enabled }));
+        const loadedGroups = (record.groups ?? []).map((g) => ({
+          key: `g${g.id}`,
+          id: g.id,
+          name: g.name,
+          enabled: g.enabled,
+          workerId: g.workerId ?? null,
+        }));
         const loadedStepGroups: Record<string, string | null> = Object.fromEntries(
           loadedDrafts.map((d, i) => [d.key, record.steps[i].groupId == null ? null : `g${record.steps[i].groupId}`])
         );
@@ -173,7 +182,7 @@ function JobEditor() {
   const groupOf = (draftKey: string): GroupDraft | null => groups.find((g) => g.key === stepGroups[draftKey]) ?? null;
   const groupKeyOf = (draft: MappingDraft): string | null => groupOf(draft.key)?.key ?? null;
   const groupKeys = groups.map((g) => g.key);
-  const groupName = (key: string) => groups.find((g) => g.key === key)?.name.trim() || 'Unnamed group';
+  const groupName = (key: string) => groups.find((g) => g.key === key)?.name.trim() || 'Unnamed section';
   const formState: JobFormState = {
     name,
     enabled,
@@ -197,10 +206,11 @@ function JobEditor() {
   // Only a new job (which has no autosave) asks before leaving with changes; it is never regrouped.
   const dirty = baseline !== null && baseline !== signature;
 
-  const selected = workers.find((w) => w.id === workerId) ?? null;
   const machineName = (wid: string | null) => workers.find((w) => w.id === wid)?.name ?? '';
   const editingIndex = drafts.findIndex((d) => d.key === editing);
   const editingDraft = editingIndex >= 0 ? drafts[editingIndex] : null;
+  // The step open in the panel browses and checks folders on the machine it runs on (its section's, else the job's).
+  const editingMachineId = editingDraft ? stepMachineId(formState, editingDraft.key) : workerId;
 
   const update = (key: string, draft: MappingDraft) => {
     setDrafts((list) => list.map((d) => (d.key === key ? draft : d)));
@@ -247,7 +257,7 @@ function JobEditor() {
 
   /** A new, empty group (its card shows after the steps). Returns its key. */
   const addGroup = (): string => {
-    const group = { key: newGroupKey(), name: freshGroupName(groups), enabled: true };
+    const group = { key: newGroupKey(), name: freshGroupName(groups), enabled: true, workerId: null };
     setGroups([...groups, group]);
     return group.key;
   };
@@ -268,7 +278,7 @@ function JobEditor() {
     if (groupKey === 'new') {
       target = newGroupKey();
       keys = [...groupKeys, target];
-      setGroups([...groups, { key: target, name: freshGroupName(groups), enabled: true }]);
+      setGroups([...groups, { key: target, name: freshGroupName(groups), enabled: true, workerId: null }]);
     }
     setDrafts([...moveStepToGroup(drafts, groupKeyOf, keys, index, target)]);
     setStepGroups((map) => ({ ...map, [draftKey]: target }));
@@ -294,7 +304,8 @@ function JobEditor() {
   ): Promise<{ text: string; key: string } | null> => {
     const mappings = built.input.mappings;
     for (let i = 0; i < mappings.length; i += 1) {
-      const problem = await hardFolderProblem(mappings[i], state.workerId);
+      // Each step's folders are checked on the machine it runs on (its section's, else the job's).
+      const problem = await hardFolderProblem(mappings[i], stepMachineId(state, built.stepKeys[i]));
       if (problem) return { text: `${stepLabel(state.drafts, i)}: ${problem}`, key: built.stepKeys[i] };
     }
     return null;
@@ -398,12 +409,14 @@ function JobEditor() {
   // Previews one step as it stands in the form -- no need to save first.
   const openPreview = async (index: number) => {
     const draft = drafts[index];
-    const built = draftToInput(draft, workerId);
+    // The step is looked at on the machine it runs on.
+    const machine = stepMachineId(latest.current, draft.key);
+    const built = draftToInput(draft, machine);
     if ('error' in built) {
       stepError(index, built.error);
       return;
     }
-    const problem = await hardFolderProblem(built.input, workerId);
+    const problem = await hardFolderProblem(built.input, machine);
     if (problem) {
       stepError(index, problem);
       return;
@@ -432,13 +445,15 @@ function JobEditor() {
             sourcePath: cleanFolderInput(d.sourcePath),
             destPath: cleanFolderInput(d.destPath),
             actionType: d.actionType,
+            machineId: stepMachineId(formState, d.key),
           })),
         },
         workers
       ),
-    [allJobs, jobId, workerId, drafts, workers]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allJobs, jobId, workerId, drafts, groups, stepGroups, workers]
   );
-  const placeOf = places.show ? places.placeOf : () => undefined;
+  const placeOf: (path: string, machineId?: string | null) => PathPlace | undefined = places.show ? places.placeOf : () => undefined;
   const title = isNew ? 'New job' : name.trim() || 'Edit job';
   const drawerError = error && error.key && error.key === editing ? error.text : null;
   const pageError = error && !(error.key && error.key === editing) ? error.text : null;
@@ -457,8 +472,9 @@ function JobEditor() {
   const renderStep = (draft: MappingDraft, i: number, group: GroupDraft | null) => {
     const source = cleanFolderInput(draft.sourcePath);
     const dest = cleanFolderInput(draft.destPath);
-    const from = source ? placeOf(source) : undefined;
-    const to = draft.actionType !== 'delete' && dest ? placeOf(dest) : undefined;
+    const where = stepMachineId(formState, draft.key);
+    const from = source ? placeOf(source, where) : undefined;
+    const to = draft.actionType !== 'delete' && dest ? placeOf(dest, where) : undefined;
     const crosses = !!from && !!to && from.label !== to.label;
     return (
       <li key={draft.key} className={`step-row${draft.enabled ? '' : ' is-off'}${error?.key === draft.key ? ' has-error' : ''}`}>
@@ -470,7 +486,7 @@ function JobEditor() {
               onClick={() => move(i, -1)}
               disabled={!canMove(i, -1)}
               aria-label={`Move ${label(i)} up`}
-              title={group ? 'Move up within the group' : 'Move up'}
+              title={group ? 'Move up within the section' : 'Move up'}
             >
               <Icon name="up" size={16} />
             </button>
@@ -480,7 +496,7 @@ function JobEditor() {
               onClick={() => move(i, 1)}
               disabled={!canMove(i, 1)}
               aria-label={`Move ${label(i)} down`}
-              title={group ? 'Move down within the group' : 'Move down'}
+              title={group ? 'Move down within the section' : 'Move down'}
             >
               <Icon name="down" size={16} />
             </button>
@@ -516,9 +532,9 @@ function JobEditor() {
               ? [{ label: 'Move to…', icon: 'down' as const, onSelect: () => setMoveTarget({ key: draft.key, text: String(i + 1), error: null }) }]
               : []),
             {
-              label: 'Move to group…',
+              label: 'Move to section…',
               icon: 'folder',
-              title: 'Put this step in a group, or take it out of one',
+              title: 'Put this step in a section, or take it out of one',
               onSelect: () => setGroupTarget(draft.key),
             },
             {
@@ -694,10 +710,10 @@ function JobEditor() {
             type="button"
             className="text"
             onClick={addGroup}
-            title="Steps in a group are switched on and off together"
+            title="Steps in a section are switched on and off together"
           >
             <Icon name="plus" size={14} />
-            Add group
+            Add section
           </button>
           <StepByStepButton jobId={jobId} />
         </div>
@@ -723,7 +739,7 @@ function JobEditor() {
           <div className="notice">
             <Icon name="alert" size={16} />
             <p>
-              Some groups had steps spread out in the job. Each group&apos;s steps are now listed together, where its
+              Some sections had steps spread out in the job. Each section&apos;s steps are now listed together, where its
               first step was, and they run in the order shown once your next change saves.
             </p>
           </div>
@@ -734,12 +750,12 @@ function JobEditor() {
             if (block.kind === 'step') return renderStep(block.step, block.index, null);
             const group = groups.find((g) => g.key === block.key);
             if (!group) return null;
-            const groupLabel = group.name.trim() || 'Unnamed group';
+            const groupLabel = group.name.trim() || 'Unnamed section';
             const hasSteps = block.steps.length > 0;
             return (
               <StepGroupBox
                 key={group.key}
-                label={`Group ${groupLabel}`}
+                label={`Section ${groupLabel}`}
                 enabled={group.enabled}
                 count={block.steps.length}
                 offBadge={false}
@@ -751,8 +767,8 @@ function JobEditor() {
                         className="icon-button"
                         onClick={() => moveGroupBy(group.key, -1)}
                         disabled={!canMoveGroup(group.key, -1)}
-                        aria-label={`Move group ${groupLabel} up`}
-                        title={hasSteps ? 'Move the group up' : 'Add a step to place this group'}
+                        aria-label={`Move section ${groupLabel} up`}
+                        title={hasSteps ? 'Move the section up' : 'Add a step to place this section'}
                       >
                         <Icon name="up" size={16} />
                       </button>
@@ -761,18 +777,27 @@ function JobEditor() {
                         className="icon-button"
                         onClick={() => moveGroupBy(group.key, 1)}
                         disabled={!canMoveGroup(group.key, 1)}
-                        aria-label={`Move group ${groupLabel} down`}
-                        title={hasSteps ? 'Move the group down' : 'Add a step to place this group'}
+                        aria-label={`Move section ${groupLabel} down`}
+                        title={hasSteps ? 'Move the section down' : 'Add a step to place this section'}
                       >
                         <Icon name="down" size={16} />
                       </button>
                     </div>
                   )
                 }
+                badge={
+                  runsElsewhere(group, workerId) && chipForMachine(workers, group.workerId) ? (
+                    <MachineChip
+                      name={chipForMachine(workers, group.workerId)!.name}
+                      color={chipForMachine(workers, group.workerId)!.color}
+                      title={`This section runs on ${chipForMachine(workers, group.workerId)!.name}`}
+                    />
+                  ) : undefined
+                }
                 title={
                   <input
                     type="text"
-                    aria-label="Group name"
+                    aria-label="Section name"
                     value={group.name}
                     maxLength={80}
                     onChange={(e) => changeGroup(group.key, { name: e.target.value })}
@@ -787,7 +812,7 @@ function JobEditor() {
                     />
                     <RunGroupButton jobId={jobId} groupId={savedGroupId(group)} label={groupLabel} />
                     <OverflowMenu
-                      label={`Actions for group ${groupLabel}`}
+                      label={`Actions for section ${groupLabel}`}
                       items={[
                         { label: 'Add step', icon: 'plus', onSelect: () => addStep(group.key) },
                         {
@@ -796,7 +821,7 @@ function JobEditor() {
                           onSelect: () => changeGroup(group.key, { enabled: !group.enabled }),
                         },
                         {
-                          label: 'Delete group',
+                          label: 'Delete section',
                           icon: 'trash',
                           danger: true,
                           title: 'Its steps stay in the job, ungrouped',
@@ -809,15 +834,40 @@ function JobEditor() {
                 footer={
                   <button type="button" className="text step-group-add" onClick={() => addStep(group.key)}>
                     <Icon name="plus" size={14} />
-                    Add step to this group
+                    Add step to this section
                   </button>
                 }
               >
+                {severalMachines && (
+                  <label className="section-machine">
+                    <span>Runs on</span>
+                    <select
+                      aria-label={`Machine for section ${groupLabel}`}
+                      value={group.workerId ?? ''}
+                      onChange={(e) => changeGroup(group.key, { workerId: e.target.value || null })}
+                    >
+                      <option value="">Same as the job ({machineName(workerId) || 'its machine'})</option>
+                      {workers
+                        .filter((w) => w.id !== workerId)
+                        .map((w) => (
+                          <option key={w.id} value={w.id} disabled={scheduleType === 'watch' && group.workerId !== w.id}>
+                            {w.name}
+                            {w.kind === 'remote' && !w.online ? ' (offline)' : ''}
+                          </option>
+                        ))}
+                    </select>
+                    {scheduleType === 'watch' && (
+                      <span className="field-hint" style={{ fontWeight: 400 }}>
+                        A job that runs when files arrive keeps all its sections on its own machine.
+                      </span>
+                    )}
+                  </label>
+                )}
                 {hasSteps ? (
                   <ol className="step-list">{block.steps.map((placed) => renderStep(placed.step, placed.index, group))}</ol>
                 ) : (
                   <p className="hint" style={{ margin: 0 }}>
-                    No steps yet. Add one here, or use Move to group on a step.
+                    No steps yet. Add one here, or use Move to section on a step.
                   </p>
                 )}
               </StepGroupBox>
@@ -834,10 +884,10 @@ function JobEditor() {
             type="button"
             className="outline add-step add-group"
             onClick={addGroup}
-            title="Steps in a group are switched on and off together"
+            title="Steps in a section are switched on and off together"
           >
             <Icon name="plus" size={16} />
-            Add group
+            Add section
           </button>
         </div>
       </section>
@@ -892,8 +942,8 @@ function JobEditor() {
           <MappingFields
             draft={editingDraft}
             onChange={(next) => update(editingDraft.key, next)}
-            workerId={workerId}
-            remote={selected?.kind === 'remote'}
+            workerId={editingMachineId}
+            remote={workers.find((w) => w.id === editingMachineId)?.kind === 'remote'}
           />
           <button type="button" className="text danger" style={{ marginTop: 8 }} onClick={() => setConfirmRemove(editingIndex)}>
             <Icon name="trash" size={16} />
@@ -958,11 +1008,11 @@ function JobEditor() {
       {groupTarget && groupTargetIndex >= 0 && (
         <div className="dialog-overlay">
           <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="move-group-title">
-            <h3 id="move-group-title">Move {label(groupTargetIndex)} to a group</h3>
+            <h3 id="move-group-title">Move {label(groupTargetIndex)} to a section</h3>
             <p className="muted">
-              A step joins the end of the group&apos;s steps. Steps in a group are switched on and off together.
+              A step joins the end of the section&apos;s steps. Steps in a section are switched on and off together.
             </p>
-            <div className="choice-grid" role="radiogroup" aria-label="Group">
+            <div className="choice-grid" role="radiogroup" aria-label="Section">
               {groups.map((g) => {
                 const count = drafts.filter((d) => groupKeyOf(d) === g.key).length;
                 const current = groupKeyOf(drafts[groupTargetIndex]) === g.key;
@@ -975,7 +1025,7 @@ function JobEditor() {
                     className={`choice${current ? ' selected' : ''}`}
                     onClick={() => setStepGroup(groupTarget, g.key)}
                   >
-                    <strong>{g.name.trim() || 'Unnamed group'}</strong>
+                    <strong>{g.name.trim() || 'Unnamed section'}</strong>
                     <span>
                       {count} step{count === 1 ? '' : 's'}
                       {g.enabled ? '' : ' · off'}
@@ -990,12 +1040,12 @@ function JobEditor() {
                 className={`choice${groupKeyOf(drafts[groupTargetIndex]) === null ? ' selected' : ''}`}
                 onClick={() => setStepGroup(groupTarget, null)}
               >
-                <strong>No group</strong>
+                <strong>No section</strong>
                 <span>A step on its own</span>
               </button>
               <button type="button" role="radio" aria-checked={false} className="choice" onClick={() => setStepGroup(groupTarget, 'new')}>
-                <strong>New group</strong>
-                <span>Start a group with this step in it</span>
+                <strong>New section</strong>
+                <span>Start a section with this step in it</span>
               </button>
             </div>
             <div className="dialog-actions">
@@ -1008,14 +1058,14 @@ function JobEditor() {
       {removeGroupTarget && (
         <div className="dialog-overlay">
           <div className="dialog" role="dialog" aria-modal="true">
-            <h3>Delete the group {removeGroupTarget.name.trim() || 'without a name'}?</h3>
+            <h3>Delete the section {removeGroupTarget.name.trim() || 'without a name'}?</h3>
             <p>
-              Its steps stay in the job where they are, no longer grouped.{' '}
+              Its steps stay in the job where they are, no longer in a section.{' '}
               {isNew ? 'It is left out of the job.' : 'It is deleted from the job right away.'}
             </p>
             <div className="dialog-actions">
               <button className="outline" onClick={() => setConfirmRemoveGroup(null)}>Cancel</button>
-              <button className="primary danger-fill" onClick={() => removeGroup(removeGroupTarget.key)}>Delete group</button>
+              <button className="primary danger-fill" onClick={() => removeGroup(removeGroupTarget.key)}>Delete section</button>
             </div>
           </div>
         </div>

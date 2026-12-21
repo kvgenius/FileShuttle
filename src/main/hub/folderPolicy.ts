@@ -84,12 +84,19 @@ export function mappingFolderProblem(
  * than one mapping the message says which (by place and name). Does nothing for the local worker or for a
  * machine that has not reported its settings.
  */
-export function assertMappingFoldersAllowed(db: Database, workerId: string, mappings: readonly CreateMappingInput[]): void {
-  const worker = getWorker(db, workerId);
-  if (!worker || worker.kind !== 'remote') return;
-  const reported = getWorkerSettings(db, workerId);
-  if (!reported) return;
+export function assertMappingFoldersAllowed(
+  db: Database,
+  workerId: string,
+  mappings: readonly CreateMappingInput[],
+  /** When steps run on different machines (sections with a machine of their own): the machine of the step at this index. */
+  machineOf?: (index: number) => string
+): void {
   mappings.forEach((mapping, index) => {
+    const machineId = machineOf ? machineOf(index) : workerId;
+    const worker = getWorker(db, machineId);
+    if (!worker || worker.kind !== 'remote') return;
+    const reported = getWorkerSettings(db, machineId);
+    if (!reported) return;
     const problem = mappingFolderProblem(reported.settings.allowedFolders, worker.name, mapping);
     if (!problem) return;
     if (mappings.length === 1) throw new Error(problem);

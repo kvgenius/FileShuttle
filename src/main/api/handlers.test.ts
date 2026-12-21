@@ -245,7 +245,7 @@ describe('job-scoped mapping channels', () => {
     const group = handlers['jobs:addGroup'](id, { name: 'Nightly' }) as number;
     handlers['jobs:setMappingGroup'](one.id, group);
     let saved = handlers['jobs:get'](id) as JobRecord;
-    expect(saved.groups).toEqual([{ id: group, jobId: id, name: 'Nightly', enabled: true, sortOrder: 0 }]);
+    expect(saved.groups).toEqual([{ id: group, jobId: id, name: 'Nightly', enabled: true, sortOrder: 0, workerId: null }]);
     expect(saved.steps.map((s) => s.groupId)).toEqual([group, null]);
 
     expect(handlers['jobs:updateGroup'](group, { name: 'Night' })).toMatchObject({ id: group, name: 'Night', enabled: true });

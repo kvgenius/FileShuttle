@@ -28,8 +28,12 @@ import type {
  * Bumped when a message changes in a way an older side cannot read. 3 added the worker's settings (report and change
  * requests). 4 added approving a widening with a passkey (the `approval` command, and approvers in the settings report).
  * 5 added running only some of a job's steps (the `runSteps` command, and `runScope` on a finished step).
+ * 6 added sections on other machines: the schedule may carry `segmentJobs` (jobs owned by another machine of which this
+ * machine runs some sections), `runSteps` may carry a trigger, a null scope and the run it follows, a step's outcome
+ * carries its `runUid`, a worker may ask the hub to run a job that spans machines (`runRequest`) and the hub tells the
+ * job's machine when such a run ended (`jobRan`).
  */
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 /**
  * The oldest worker the hub still talks to. A version 2 worker works as before but reports no settings, so the hub
  * shows "update this machine" for it and sends it no settings requests.
@@ -41,6 +45,12 @@ export const SETTINGS_PROTOCOL_VERSION = 3;
 export const APPROVAL_PROTOCOL_VERSION = 4;
 /** The first protocol version that can run only some of a job's steps. An older worker would not know the command. */
 export const RUN_STEPS_PROTOCOL_VERSION = 5;
+/**
+ * The first protocol version that can run a section for a job that another machine owns, and be part of a run that
+ * moves from machine to machine. A job with a section on another machine is refused unless every machine it needs
+ * speaks at least this.
+ */
+export const SEGMENTS_PROTOCOL_VERSION = 6;
 
 /** A worker sends a heartbeat this often. */
 export const HEARTBEAT_INTERVAL_MS = 30_000;
@@ -51,6 +61,12 @@ export const WORKER_OFFLINE_AFTER_MS = 90_000;
 export interface ScheduleSnapshot {
   mappings: MappingRecord[];
   jobs: JobRecord[];
+  /**
+   * Protocol 6. Jobs owned by another machine that have sections set to this machine, each holding only the steps that
+   * run here. They are never scheduled or watched by this worker: they exist so the `runSteps` command can run those
+   * steps. Absent for a worker that speaks less than 6 (it is not sent, so an older worker never sees it).
+   */
+  segmentJobs?: JobRecord[];
 }
 
 // ---------------------------------------------------------------- worker -> hub
@@ -158,8 +174,20 @@ export interface SettingsReportMessage {
   settings: WorkerSettingsView;
 }
 
+/**
+ * A worker's scheduler fired a job that has sections on other machines. A worker may not run it alone, so it asks the
+ * hub to run it in parts. Fire and forget: the hub reports the run like any other. Protocol 6.
+ */
+export interface RunRequestMessage {
+  type: 'runRequest';
+  workerId: string;
+  jobId: number;
+  trigger: 'manual' | 'scheduled';
+}
+
 export type WorkerToHub =
   | HelloMessage
+  | RunRequestMessage
   | SettingsReportMessage
   | ScheduleAckMessage
   | CommandResultMessage
@@ -195,7 +223,12 @@ export interface RunStepsCommand {
   requestId: string;
   jobId: number;
   mappingIds: number[];
-  scope: RunScope;
+  /** Null (protocol 6): a part of a whole-job run, reported like a normal job run. */
+  scope: RunScope | null;
+  /** Protocol 6: how the run was started; default 'manual'. */
+  trigger?: 'manual' | 'scheduled';
+  /** Protocol 6: the last step of the part before this one (on another machine), so the history chain continues. */
+  triggeredByRunUid?: string | null;
 }
 
 export interface CancelCommand {
@@ -287,7 +320,17 @@ export function jobFinishedAckId(message: { jobId: number; startedAt: string }):
   return `job:${message.jobId}:${message.startedAt}`;
 }
 
-export type HubToWorker = ScheduleMessage | AckMessage | HubCommand;
+/**
+ * The hub finished a run of one of this machine's jobs that went across machines, so the job's "last run" (used to catch
+ * up a missed schedule) is kept current without sending the whole schedule again. Protocol 6.
+ */
+export interface JobRanMessage {
+  type: 'jobRan';
+  jobId: number;
+  startedAt: string;
+}
+
+export type HubToWorker = ScheduleMessage | AckMessage | JobRanMessage | HubCommand;
 
 export type ProtocolMessage = WorkerToHub | HubToWorker;
 
@@ -303,11 +346,13 @@ export const WORKER_TO_HUB_TYPES = [
   'log',
   'heartbeat',
   'settingsReport',
+  'runRequest',
 ] as const;
 
 export const HUB_TO_WORKER_TYPES = [
   'schedule',
   'ack',
+  'jobRan',
   'runNow',
   'runSteps',
   'cancel',

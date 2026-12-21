@@ -2688,3 +2688,46 @@ textarea {
 .step-group-fold {
   flex: none;
 }
+
+/* ---------------------------------------------- A section that runs on another machine */
+.machine-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  padding: 1px 8px 1px 9px;
+  border-radius: 4px;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: color-mix(in srgb, var(--color-text-muted) 18%, transparent);
+  box-shadow: inset 3px 0 0 var(--color-text-muted);
+}
+
+.machine-chip.loc {
+  background: color-mix(in srgb, var(--loc) 26%, transparent);
+  box-shadow: inset 3px 0 0 var(--loc);
+}
+
+/* The "Runs on" choice at the top of a section. */
+.section-machine {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+
+.section-machine select {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* A section's machine shown in a job card's step list. */
+.step-group-card.compact .machine-chip {
+  font-size: 11px;
+}

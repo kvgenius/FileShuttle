@@ -40,29 +40,29 @@ function render(record: JobRecord): string {
 }
 
 describe('JobCard step groups', () => {
-  it('shows each group as a box holding its steps, at its first step, numbered in run order', () => {
+  it('shows each section as a box holding its steps, at its first step, numbered in run order', () => {
     const html = render(job);
-    const boxes = html.match(/<li class="step-group-card[^"]*"[^>]*aria-label="Group [^"]+"/g) ?? [];
-    expect(boxes.map((b) => b.match(/aria-label="Group ([^"]+)"/)![1])).toEqual(['Nightly', 'Paused']);
+    const boxes = html.match(/<li class="step-group-card[^"]*"[^>]*aria-label="Section [^"]+"/g) ?? [];
+    expect(boxes.map((b) => b.match(/aria-label="Section ([^"]+)"/)![1])).toEqual(['Nightly', 'Paused']);
     // Nightly holds steps 1 and 3, before step 2.
-    const nightly = html.indexOf('Group Nightly');
-    const paused = html.indexOf('Group Paused');
+    const nightly = html.indexOf('Section Nightly');
+    const paused = html.indexOf('Section Paused');
     const stepAt = (n: number) => html.indexOf(`title="Step ${n}`);
     expect(nightly).toBeLessThan(stepAt(1));
     expect(stepAt(1)).toBeLessThan(stepAt(3));
     expect(stepAt(3)).toBeLessThan(stepAt(2));
     expect(stepAt(2)).toBeLessThan(paused);
     expect(paused).toBeLessThan(stepAt(4));
-    // The empty group has no box.
-    expect(html).not.toContain('Group Empty');
+    // The empty section has no box.
+    expect(html).not.toContain('Section Empty');
   });
 
-  it('dims a switched-off group and its steps once, by the box', () => {
+  it('dims a switched-off section and its steps once, by the box', () => {
     const html = render(job);
     expect(html).toContain('class="step-group-card is-off compact"');
     expect(html).toContain('<span class="badge subtle">Off</span>');
     // Step 4 runs only when its group is on: the box dims it, not the line. Step 5 is off on its own.
-    expect(html).toMatch(/<li class="job-step" title="Step 4 \(its group is off, skipped\)"/);
+    expect(html).toMatch(/<li class="job-step" title="Step 4 \(its section is off, skipped\)"/);
     expect(html).toMatch(/<li class="job-step is-off" title="Step 5 \(off, skipped\)"/);
   });
 
@@ -71,5 +71,37 @@ describe('JobCard step groups', () => {
     const html = render(plain);
     expect(html).not.toContain('step-group-card');
     expect((html.match(/<li class="job-step/g) ?? []).length).toBe(5);
+  });
+});
+
+describe('JobCard sections on other machines', () => {
+  const machines = [
+    { id: 'w-pc', name: 'KVG PC' },
+    { id: 'w-holo', name: 'holocron' },
+  ];
+  const withMachine = (workerId: string | null) =>
+    ({ ...job, groups: job.groups.map((g) => (g.id === 10 ? { ...g, workerId } : { ...g, workerId: null })) }) as unknown as JobRecord;
+  const renderWith = (record: JobRecord, list = machines) =>
+    renderToStaticMarkup(
+      <MemoryRouter>
+        <JobCard record={record} onChanged={() => undefined} machines={list} />
+      </MemoryRouter>
+    );
+
+  it('names the machine on a section that runs somewhere other than the job, in that machine\'s color', () => {
+    const html = renderWith(withMachine('w-holo'));
+    expect(html).toContain('This section runs on holocron');
+    expect(html).toMatch(/class="machine-chip loc loc-1"/);
+    // Only the one section differs.
+    expect(html.match(/machine-chip/g)).toHaveLength(1);
+  });
+
+  it('says nothing for a section on the job\'s own machine, or with no machine of its own', () => {
+    expect(renderWith(withMachine(null))).not.toContain('machine-chip');
+    expect(renderWith(withMachine('w-pc'))).not.toContain('machine-chip');
+  });
+
+  it('says nothing when the machine list is not known (a single-machine setup)', () => {
+    expect(renderWith(withMachine('w-holo'), [])).not.toContain('machine-chip');
   });
 });

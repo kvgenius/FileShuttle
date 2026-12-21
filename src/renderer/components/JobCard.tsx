@@ -11,6 +11,9 @@ import {
   RunStats,
 } from '../../shared/types';
 import { stepRuns } from '../../shared/stepGroups';
+import { effectiveWorkerId } from '../../shared/stepMachines';
+import MachineChip, { chipForMachine } from './MachineChip';
+import type { MachineRef } from '../utils/pathLocation';
 import { layoutSteps } from '../../shared/stepLayout';
 import { errorMessage } from '../utils/errors';
 import { ACTION_VERBS, countsSummary, plural, relativeTime, scheduleSummary, statusText } from '../utils/format';
@@ -36,10 +39,12 @@ interface Props {
   /** Shown as a badge when more than one machine exists. */
   machineName?: string;
   /** Which machine a step's folder is on, to tint it in that machine's color. */
-  placeOf?: (path: string) => PathPlace | undefined;
+  placeOf?: (path: string, machineId?: string | null) => PathPlace | undefined;
+  /** Every machine (given when there is more than one), to name the machine of a section that is not the job's. */
+  machines?: MachineRef[];
 }
 
-export default function JobCard({ record, onChanged, machineName, placeOf }: Props) {
+export default function JobCard({ record, onChanged, machineName, placeOf, machines }: Props) {
   const navigate = useNavigate();
   const [stats, setStats] = useState<RunStats | null>(null);
   const [status, setStatus] = useState<{ text: string; error?: boolean } | null>(null);
@@ -92,9 +97,11 @@ export default function JobCard({ record, onChanged, machineName, placeOf }: Pro
         return;
       }
       const summary = countsSummary(result);
+      // A run across machines that stopped part-way says which part and why, and that the rest was not run.
+      const stopped = result.stoppedBecause && !result.cancelled ? ` Stopped: ${result.stoppedBecause}` : '';
       setStatus({
-        text: `${result.cancelled ? 'Cancelled — ' : 'Finished — '}${summary.charAt(0).toUpperCase()}${summary.slice(1)}.`,
-        error: result.filesErrored > 0,
+        text: `${result.cancelled ? 'Cancelled — ' : 'Finished — '}${summary.charAt(0).toUpperCase()}${summary.slice(1)}.${stopped}`,
+        error: result.filesErrored > 0 || !!stopped,
       });
       setStats(await window.fileshuttleAPI.jobs.getStats(record.id));
     } catch (err) {
@@ -155,11 +162,13 @@ export default function JobCard({ record, onChanged, machineName, placeOf }: Pro
 
   /** One step's line, numbered in run order. Inside a group's box, the box shows whether the group is off. */
   const renderStep = (step: MappingRecord, i: number, inGroup: boolean) => {
-    const from = placeOf?.(step.sourcePath);
-    const to = step.actionType !== 'delete' && step.destPath ? placeOf?.(step.destPath) : undefined;
+    // A step is looked at on the machine it runs on: its section's, else the job's.
+    const where = effectiveWorkerId(record, step);
+    const from = placeOf?.(step.sourcePath, where);
+    const to = step.actionType !== 'delete' && step.destPath ? placeOf?.(step.destPath, where) : undefined;
     const crosses = !!from && !!to && from.label !== to.label;
     const runs = stepRuns(record, step);
-    const offWhy = step.enabled ? ' (its group is off, skipped)' : ' (off, skipped)';
+    const offWhy = step.enabled ? ' (its section is off, skipped)' : ' (off, skipped)';
     return (
       <li
         key={`${step.id}-${i}`}
@@ -224,8 +233,17 @@ export default function JobCard({ record, onChanged, machineName, placeOf }: Pro
               // A group with no steps has nothing to show here.
               const group = record.groups.find((g) => g.id === block.key);
               if (!group || block.steps.length === 0) return null;
+              // Said on the section only when it runs somewhere other than the job.
+              const chip = group.workerId && group.workerId !== record.workerId ? chipForMachine(machines ?? [], group.workerId) : null;
               return (
-                <StepGroupBox key={`g${group.id}`} label={`Group ${group.name}`} title={group.name} enabled={group.enabled} className="compact">
+                <StepGroupBox
+                  key={`g${group.id}`}
+                  label={`Section ${group.name}`}
+                  title={group.name}
+                  enabled={group.enabled}
+                  className="compact"
+                  badge={chip && <MachineChip name={chip.name} color={chip.color} title={`This section runs on ${chip.name}`} />}
+                >
                   <ol className="job-steps">{block.steps.map((placed) => renderStep(placed.step, placed.index, true))}</ol>
                 </StepGroupBox>
               );
