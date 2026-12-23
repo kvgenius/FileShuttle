@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { FileOutcome, outcomeReasonLabel, StepPreview } from '../../shared/types';
+import { PERMANENT_DELETE_REASON } from '../../shared/undoPlan';
 import Icon from './Icon';
 
 const VERB: Record<FileOutcome['outcome'], string> = {
@@ -35,7 +36,11 @@ function stepHeadline(step: StepPreview): string {
   const parts: string[] = [];
   if (result.filesMoved) parts.push(`move ${plural(result.filesMoved, 'file')}`);
   if (result.filesCopied) parts.push(`copy ${plural(result.filesCopied, 'file')}`);
-  if (result.filesDeleted) parts.push(`send ${plural(result.filesDeleted, 'file')} to the Recycle Bin`);
+  if (result.filesDeleted) {
+    const permanent = result.fileOutcomes.filter((o) => o.outcome === 'deleted' && o.reason === PERMANENT_DELETE_REASON).length;
+    if (permanent) parts.push(`permanently delete ${plural(permanent, 'file')} (no Recycle Bin)`);
+    if (result.filesDeleted > permanent) parts.push(`send ${plural(result.filesDeleted - permanent, 'file')} to the Recycle Bin`);
+  }
   if (result.filesZipped) parts.push(`zip ${plural(result.filesZipped, 'item')}`);
   if (result.filesExtracted) parts.push(`extract ${plural(result.filesExtracted, 'archive')}`);
   const acting = parts.length ? `Would ${parts.join(', ')}` : 'Nothing to do';

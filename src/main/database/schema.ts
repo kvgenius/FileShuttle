@@ -941,6 +941,10 @@ function initSchema(db: Database): void {
   step('sections: step_groups.worker_id', () => {
     addColumnIfMissing(db, 'step_groups', 'worker_id', 'worker_id TEXT REFERENCES workers(id)');
   });
+  // Plain addition, last: delete steps that remove files for good (no Recycle Bin). Off for every existing step.
+  step('delete steps: mappings.delete_permanently', () => {
+    addColumnIfMissing(db, 'mappings', 'delete_permanently', 'delete_permanently INTEGER NOT NULL DEFAULT 0');
+  });
 }
 
 /**

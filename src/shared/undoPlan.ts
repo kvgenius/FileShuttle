@@ -1,5 +1,8 @@
 import type { FileOutcome } from './types';
 
+/** The reason of a "deleted" outcome that skipped the Recycle Bin (a "Delete permanently" step): nothing to restore. */
+export const PERMANENT_DELETE_REASON = 'deleted_permanently';
+
 /**
  * What undoing a run means, per file. Shared so the History dialog can say
  * exactly what will happen before the user clicks, and the engine does the same
@@ -70,6 +73,10 @@ export function planUndo(fileOutcomes: FileOutcome[], originalWasUndo: boolean):
         }
         break;
       case 'deleted':
+        if (outcome.reason === PERMANENT_DELETE_REASON) {
+          notUndoable.push({ outcome, reason: 'it was deleted permanently, not sent to the Recycle Bin' });
+          break;
+        }
         actions.push({ kind: 'restore_deleted', outcome, restoreReplaced: false });
         break;
       default:

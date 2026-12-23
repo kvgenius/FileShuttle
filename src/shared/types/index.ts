@@ -47,6 +47,8 @@ export interface MappingConfig {
   keepNewestPerExtension: boolean;
   /** Copy steps only: see {@link CreateMappingInput.copyNewerOnly}. Missing means off. */
   copyNewerOnly?: boolean;
+  /** Delete steps only: see {@link CreateMappingInput.deletePermanently}. Missing means off. */
+  deletePermanently?: boolean;
 }
 
 export interface FileOutcome {
@@ -116,6 +118,8 @@ export interface MappingRecord {
   keepNewestPerExtension: boolean;
   /** Copy steps only: copy just the files newer than the newest matching file already in the destination. */
   copyNewerOnly?: boolean;
+  /** Delete steps only: remove files for good instead of sending them to the Recycle Bin. */
+  deletePermanently?: boolean;
   /** The job this mapping belongs to. A mapping belongs to exactly one job; it runs on its section's machine, else the job's. */
   jobId: number;
   /** Its place in the job, from 0. */
@@ -337,6 +341,12 @@ export interface CreateMappingInput {
    * Left out of an update, the saved value is kept, so an older client does not switch it off.
    */
   copyNewerOnly?: boolean;
+  /**
+   * Delete steps only ("Delete permanently"): remove the matching files for good, without the Recycle Bin, so they
+   * can't be restored or undone. Needed on a network share, which has no Recycle Bin. Off unless set. Ignored for
+   * other actions. Left out of an update, the saved value is kept.
+   */
+  deletePermanently?: boolean;
 }
 
 export type UpdateMappingInput = CreateMappingInput;
@@ -560,6 +570,8 @@ export function outcomeReasonLabel(reason: string | null): string | null {
       return 'not newer than the newest matching file at the destination';
     case 'exists_at_destination':
       return 'already exists at destination';
+    case 'deleted_permanently':
+      return 'deleted for good (not in the Recycle Bin)';
     default:
       return reason;
   }

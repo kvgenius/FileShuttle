@@ -84,6 +84,9 @@ export function validateMappingInput(input: CreateMappingInput): string | null {
   if (input.copyNewerOnly != null && typeof input.copyNewerOnly !== 'boolean') {
     return 'Copy only newer must be true or false.';
   }
+  if (input.deletePermanently != null && typeof input.deletePermanently !== 'boolean') {
+    return 'Delete permanently must be true or false.';
+  }
   return validateFilters(input.filters) ?? validateMappingPaths(input);
 }
 
