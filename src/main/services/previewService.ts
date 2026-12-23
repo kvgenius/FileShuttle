@@ -52,6 +52,7 @@ export function inputToConfig(input: CreateMappingInput, id = 0): MappingConfig 
     keepNewest: input.keepNewest,
     keepNewestPerExtension: input.keepNewestPerExtension,
     copyNewerOnly: input.copyNewerOnly === true,
+    deletePermanently: input.deletePermanently === true,
   };
 }
 

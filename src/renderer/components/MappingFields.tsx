@@ -40,6 +40,8 @@ export interface MappingDraft {
   keepNewestPerExtension: boolean;
   /** Copy steps only: copy just the files newer than the newest match already at the destination. */
   copyNewerOnly: boolean;
+  /** Delete steps only: remove the files for good instead of sending them to the Recycle Bin. */
+  deletePermanently: boolean;
 }
 
 let nextKey = 0;
@@ -60,6 +62,7 @@ export function emptyDraft(): MappingDraft {
     keepNewestCount: '3',
     keepNewestPerExtension: false,
     copyNewerOnly: false,
+    deletePermanently: false,
   };
 }
 
@@ -79,6 +82,7 @@ export function draftFromRecord(record: MappingRecord): MappingDraft {
     keepNewestCount: String(record.keepNewest ?? 3),
     keepNewestPerExtension: record.keepNewestPerExtension,
     copyNewerOnly: record.copyNewerOnly === true,
+    deletePermanently: record.deletePermanently === true,
   };
 }
 
@@ -129,6 +133,7 @@ export function draftToInput(draft: MappingDraft, workerId: string | null): { in
       keepNewest,
       keepNewestPerExtension: keepNewest != null && draft.keepNewestPerExtension,
       copyNewerOnly: draft.actionType === 'copy' && draft.copyNewerOnly,
+      deletePermanently: draft.actionType === 'delete' && draft.deletePermanently,
     },
   };
 }
@@ -137,7 +142,7 @@ export function draftToInput(draft: MappingDraft, workerId: string | null): { in
 export function draftSummary(draft: MappingDraft): string {
   const action = ACTION_TYPES.find(([k]) => k === draft.actionType)?.[1] ?? draft.actionType;
   const from = cleanFolderInput(draft.sourcePath) || '(no source yet)';
-  if (draft.actionType === 'delete') return `${action} · ${from}`;
+  if (draft.actionType === 'delete') return `${draft.deletePermanently ? 'Delete permanently' : action} · ${from}`;
   return `${action.split(' ')[0]} · ${from} → ${cleanFolderInput(draft.destPath) || '(no destination yet)'}`;
 }
 
@@ -199,10 +204,17 @@ export default function MappingFields({ draft, onChange, workerId, remote }: Pro
           {actionType === 'delete' && (
             <div className="notice warn">
               <Icon name="alert" size={16} />
-              <p>
-                Matching files go to the Recycle Bin, not to another folder. On Windows, History → Undo can restore
-                them while they are still in the bin; once it is emptied they are gone.
-              </p>
+              {draft.deletePermanently ? (
+                <p>
+                  <strong>Matching files are deleted for good.</strong> They skip the Recycle Bin, so they cannot be
+                  restored and History → Undo cannot bring them back. Use Preview first to see exactly which files.
+                </p>
+              ) : (
+                <p>
+                  Matching files go to the Recycle Bin, not to another folder. On Windows, History → Undo can restore
+                  them while they are still in the bin; once it is emptied they are gone.
+                </p>
+              )}
             </div>
           )}
           {actionType === 'unzip' && (
@@ -272,6 +284,21 @@ export default function MappingFields({ draft, onChange, workerId, remote }: Pro
                   the same filters (subfolders included when they are on above). Files already in the destination
                   are skipped. If nothing there matches yet, every matching file is copied. Handy for backups copied
                   to a drop folder.
+                </>
+              }
+            />
+          )}
+
+          {actionType === 'delete' && (
+            <Switch
+              checked={draft.deletePermanently}
+              onChange={(v) => set('deletePermanently', v)}
+              label="Delete permanently (skip the Recycle Bin)"
+              hint={
+                <>
+                  Off by default. A network share has no Recycle Bin, so deleting there fails unless this is on. When it is
+                  on, matching files are removed for good: no Recycle Bin, no Undo. Check the folder and the filters with
+                  Preview before you run it.
                 </>
               }
             />

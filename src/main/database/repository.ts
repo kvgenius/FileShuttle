@@ -63,6 +63,7 @@ function rowToRecord(db: Database, row: Record<string, unknown>): MappingRecord 
     keepNewest: toInt(row.keep_newest),
     keepNewestPerExtension: toBool(row.keep_newest_per_extension),
     copyNewerOnly: toBool(row.copy_newer_only),
+    deletePermanently: toBool(row.delete_permanently),
     jobId: Number(row.job_id),
     sortOrder: Number(row.sort_order),
     groupId: toInt(row.group_id),
@@ -93,6 +94,7 @@ export function toMappingConfig(record: MappingRecord): MappingConfig {
     keepNewest: record.keepNewest,
     keepNewestPerExtension: record.keepNewestPerExtension,
     copyNewerOnly: record.copyNewerOnly === true,
+    deletePermanently: record.deletePermanently === true,
   };
 }
 
@@ -221,6 +223,7 @@ function insertMappingRow(
   const mappingId = lastInsertId(db);
   replaceFilterRules(db, mappingId, input.filters);
   setCopyNewerOnly(db, mappingId, input.copyNewerOnly ?? false);
+  setDeletePermanently(db, mappingId, input.deletePermanently ?? false);
   return mappingId;
 }
 
@@ -236,6 +239,11 @@ function setMappingGroupRow(db: Database, mappingId: number, groupId: number | n
 function setCopyNewerOnly(db: Database, mappingId: number, value: boolean | undefined): void {
   if (value === undefined) return;
   run(db, 'UPDATE mappings SET copy_newer_only = ? WHERE id = ?', [value === true ? 1 : 0, mappingId]);
+}
+
+function setDeletePermanently(db: Database, mappingId: number, value: boolean | undefined): void {
+  if (value === undefined) return;
+  run(db, 'UPDATE mappings SET delete_permanently = ? WHERE id = ?', [value === true ? 1 : 0, mappingId]);
 }
 
 function updateMappingRow(db: Database, mappingId: number, input: UpdateMappingInput, sortOrder?: number): void {
@@ -263,6 +271,7 @@ function updateMappingRow(db: Database, mappingId: number, input: UpdateMappingI
   replaceFilterRules(db, mappingId, input.filters);
   // Left out (an older client): keep what was saved.
   setCopyNewerOnly(db, mappingId, input.copyNewerOnly);
+  setDeletePermanently(db, mappingId, input.deletePermanently);
 }
 
 /** Takes a mapping out of its job. Its run history stays (unlinked), as it does when a job is deleted. */
@@ -985,6 +994,7 @@ export function cloneJob(db: Database, jobId: number, name?: string | null): num
         keepNewest: step.keepNewest,
         keepNewestPerExtension: step.keepNewestPerExtension,
         copyNewerOnly: step.copyNewerOnly === true,
+        deletePermanently: step.deletePermanently === true,
       })),
     },
     job.workerId

@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { isSameOrInside, normalizeFolder, validateMappingPaths } from '../../shared/pathSafety';
 import { FileOutcome, MappingConfig, RunResult } from '../../shared/types';
+import { PERMANENT_DELETE_REASON } from '../../shared/undoPlan';
 import { validateFilters } from '../../shared/validation';
 import { buildRunResult } from '../database/repository';
 import { readDownloadOrigin } from './downloadOrigin';
@@ -449,12 +450,17 @@ async function actOnFile(
 ): Promise<void> {
   if (mapping.actionType === 'delete') {
     try {
-      if (!ctx.dryRun) await ctx.trash(filePath);
+      const permanent = mapping.deletePermanently === true;
+      if (!ctx.dryRun) {
+        // "Delete permanently" is the one way a file is removed outright; without it the Recycle Bin is the only way.
+        if (permanent) await fs.promises.unlink(filePath);
+        else await ctx.trash(filePath);
+      }
       outcomes.push({
         sourcePath: filePath,
         destPath: null,
         outcome: 'deleted',
-        reason: null,
+        reason: permanent ? PERMANENT_DELETE_REASON : null,
         sizeBytes: stat.size,
       });
     } catch (err) {
